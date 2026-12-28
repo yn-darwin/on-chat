@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>管理后台</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="admin">
+  <main>
+    <section id="dashboard">
+      <header class="bar">
+        <h1>房间管理</h1>
+      </header>
+      <p id="load-error" class="error" role="alert"></p>
+      <form id="create" class="card">
+        <h2>创建房间</h2>
+        <label>名称（可选）<input type="text" name="name" maxlength="60" placeholder="留空自动生成 ID"></label>
+        <label>过期时间（留空表示永不过期）<input type="datetime-local" name="expires"></label>
+        <label class="check"><input type="checkbox" name="allow" checked>允许访客发言</label>
+        <button type="submit">创建房间</button>
+        <p class="error" role="alert"></p>
+      </form>
+      <h2>全部房间</h2>
+      <p id="empty" class="muted" hidden>还没有房间。</p>
+      <ul id="rooms"></ul>
+    </section>
+  </main>
+
+  <template id="room-template">
+    <li class="card">
+      <div class="room-head"><strong class="room-name"></strong><span class="tags"></span></div>
+      <div class="row">
+        <input type="text" class="link" readonly aria-label="访客链接">
+        <button type="button" class="copy ghost">复制链接</button>
+      </div>
+      <div class="row">
+        <a class="button enter">进入房间</a>
+        <button type="button" class="settings ghost">设置</button>
+      </div>
+      <form class="edit" hidden>
+        <label>名称（可选）<input type="text" name="name" maxlength="60" placeholder="留空自动生成 ID"></label>
+        <label>过期时间（留空表示永不过期）<input type="datetime-local" name="expires"></label>
+        <label class="check"><input type="checkbox" name="allow">允许访客发言</label>
+        <button type="submit">保存</button>
+        <p class="error" role="alert"></p>
+      </form>
+    </li>
+  </template>
+
+  <script src="/static/admin.js"></script>
+</body>
+</html>

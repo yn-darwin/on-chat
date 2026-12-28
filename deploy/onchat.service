@@ -1,0 +1,27 @@
+[Unit]
+Description=onchat web group chat
+After=network.target
+
+[Service]
+User=onchat
+Environment=LISTEN_ADDR=127.0.0.1:8080
+Environment=DB_PATH=/var/lib/onchat/onchat.db
+Environment=PUBLIC_URL=https://chat.example.com
+ExecStart=/usr/local/bin/onchat serve
+Restart=always
+RestartSec=2
+StateDirectory=onchat
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

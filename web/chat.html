@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>聊天室</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="chat">
+  <header class="bar">
+    <a id="back" href="/admin" hidden>‹ 后台</a>
+    <div class="title">
+      <h1 id="name">聊天室</h1>
+      <span id="status" class="muted" role="status"></span>
+    </div>
+    <span id="badge" class="tag" hidden></span>
+  </header>
+  <main id="log" tabindex="-1">
+    <button id="older" type="button" class="ghost" hidden>加载更早的消息</button>
+    <ol id="messages" aria-live="polite"></ol>
+  </main>
+  <p id="notice" role="alert" hidden></p>
+  <form id="composer">
+    <input id="file" type="file" multiple hidden>
+    <button id="attach" type="button" class="ghost icon-button" title="添加图片或文件" aria-label="添加图片或文件">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <path d="M12 5v14M5 12h14"/>
+      </svg>
+    </button>
+    <div class="composer-field">
+      <div id="file-draft" hidden>
+        <div id="file-items"></div>
+      </div>
+      <textarea id="input" rows="1" maxlength="2000" placeholder="输入消息…" aria-label="输入消息"></textarea>
+    </div>
+    <button id="send" type="submit" disabled>发送</button>
+  </form>
+  <script src="/static/chat.js"></script>
+</body>
+</html>
