@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 const (
 	defaultDBPath = "data/onchat.db"
 	usage         = `用法:
+  onchat help
   onchat serve [-listen 127.0.0.1:8080] [-db data/onchat.db] [-admin-socket 路径]
                [-https] [-tls-cert cert.pem -tls-key key.pem | -tls-ca-cert ca.pem -tls-ca-key ca.key]
                [-tls-hosts 域名或IP,...] [-hsts] [-http-redirect :80]
@@ -28,26 +30,48 @@ const (
   onchat admin [-port 8081] [-db data/onchat.db] [-admin-socket 路径]
                [-https] [-tls-cert cert.pem -tls-key key.pem | -tls-ca-cert ca.pem -tls-ca-key ca.key]
         启动管理后台（只监听本机，无需登录；需要 serve 正在运行）
+
+查看完整启动参数：onchat serve -help 或 onchat admin -help
 `
 )
 
 func main() {
-	var command string
-	if len(os.Args) > 1 {
-		command = os.Args[1]
+	os.Exit(runCLI(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func runCLI(args []string, stdout, stderr io.Writer) int {
+	command := ""
+	if len(args) > 0 {
+		command = args[0]
 	}
+	if isHelpCommand(command) {
+		fmt.Fprint(stdout, usage)
+		return 0
+	}
+
 	var err error
 	switch command {
 	case "serve":
-		err = runServe(os.Args[2:])
+		err = runServe(args[1:])
 	case "admin":
-		err = runAdmin(os.Args[2:])
+		err = runAdmin(args[1:])
 	default:
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+		fmt.Fprint(stderr, usage)
+		return 2
 	}
 	if err != nil {
-		log.Fatal(err)
+		log.New(stderr, "", log.LstdFlags).Print(err)
+		return 1
+	}
+	return 0
+}
+
+func isHelpCommand(command string) bool {
+	switch command {
+	case "-h", "-help", "--help", "help":
+		return true
+	default:
+		return false
 	}
 }
 

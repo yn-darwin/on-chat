@@ -7,6 +7,7 @@ Go 标准库 + gorilla/websocket + 纯 Go SQLite，前端原生 JS，编译出�
 
 ```bash
 go build -o onchat .
+./onchat -help # 查看总帮助；各子命令用 ./onchat serve -help、./onchat admin -help
 ./onchat serve   # 终端 1：聊天服务，访客走这个端口（默认 127.0.0.1:8080）
 ./onchat admin   # 终端 2：管理后台 http://127.0.0.1:8081/admin ，不用登录
 ```
