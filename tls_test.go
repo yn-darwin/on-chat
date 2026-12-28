@@ -92,7 +92,7 @@ func TestHTTPSAndWSSWithSelfSigned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	room, err := store.CreateRoom(randomToken(), "TLS 房间", true, 0)
+	room, err := store.CreateRoom(randomToken(), "TLS 房间", true, false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestCertReloaderHotReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	room, err := store.CreateRoom(randomToken(), "热重载房间", true, 0)
+	room, err := store.CreateRoom(randomToken(), "热重载房间", true, false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +285,7 @@ func TestAdminHTTPSAndWSS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	room, err := store.CreateRoom(randomToken(), "后台 TLS 房间", true, 0)
+	room, err := store.CreateRoom(randomToken(), "后台 TLS 房间", true, false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +379,7 @@ func TestHSTSHeaderToggle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	room, err := store.CreateRoom(randomToken(), "HSTS 房间", true, 0)
+	room, err := store.CreateRoom(randomToken(), "HSTS 房间", true, false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +492,7 @@ func TestCASignedCertificateWithDomainsAndIPs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	room, err := store.CreateRoom(randomToken(), "CA 签名房间", true, 0)
+	room, err := store.CreateRoom(randomToken(), "CA 签名房间", true, false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

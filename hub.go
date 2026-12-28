@@ -365,10 +365,10 @@ func (h *Hub) reply(c *client, ref int64, err error) {
 	h.sendLocked(c, encode(event))
 }
 
-func (h *Hub) UpdateRoom(token, name string, allowVisitorPost bool, expiresAt int64) (Room, error) {
+func (h *Hub) UpdateRoom(token, name string, allowVisitorPost, protected bool, expiresAt int64) (Room, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	room, err := h.store.UpdateRoom(token, name, allowVisitorPost, expiresAt)
+	room, err := h.store.UpdateRoom(token, name, allowVisitorPost, protected, expiresAt)
 	if err != nil {
 		return Room{}, err
 	}

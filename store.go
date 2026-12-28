@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS rooms (
 	allow_visitor_post INTEGER NOT NULL,
 	expires_at         INTEGER NOT NULL,
 	archived           INTEGER NOT NULL DEFAULT 0,
+	protected          INTEGER NOT NULL DEFAULT 0,
 	created_at         INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS visitors (
@@ -74,6 +75,7 @@ type Room struct {
 	AllowVisitorPost bool   `json:"allow_visitor_post"`
 	ExpiresAt        int64  `json:"expires_at"`
 	Archived         bool   `json:"archived"`
+	Protected        bool   `json:"protected"`
 	CreatedAt        int64  `json:"created_at"`
 }
 
@@ -165,6 +167,15 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	var protectedExists bool
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info('rooms') WHERE name = 'protected')`).Scan(&protectedExists); err != nil {
+		return err
+	}
+	if !protectedExists {
+		if _, err := db.Exec(`ALTER TABLE rooms ADD COLUMN protected INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
 	for _, column := range []struct{ name, definition string }{
 		{"attachment_id", "INTEGER NOT NULL DEFAULT 0"},
 		{"audience", "INTEGER NOT NULL DEFAULT -1"},
@@ -188,11 +199,11 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-const selectRooms = `SELECT id, token, name, allow_visitor_post, expires_at, archived, created_at FROM rooms`
+const selectRooms = `SELECT id, token, name, allow_visitor_post, expires_at, archived, protected, created_at FROM rooms`
 
 func scanRoom(row interface{ Scan(...any) error }) (Room, error) {
 	var room Room
-	err := row.Scan(&room.ID, &room.Token, &room.Name, &room.AllowVisitorPost, &room.ExpiresAt, &room.Archived, &room.CreatedAt)
+	err := row.Scan(&room.ID, &room.Token, &room.Name, &room.AllowVisitorPost, &room.ExpiresAt, &room.Archived, &room.Protected, &room.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = errNotFound
 	}
@@ -220,18 +231,18 @@ func (s *Store) Rooms() ([]Room, error) {
 	return rooms, rows.Err()
 }
 
-func (s *Store) CreateRoom(token, name string, allowVisitorPost bool, expiresAt int64) (Room, error) {
-	_, err := s.db.Exec(`INSERT INTO rooms (token, name, allow_visitor_post, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`,
-		token, name, allowVisitorPost, expiresAt, time.Now().UnixMilli())
+func (s *Store) CreateRoom(token, name string, allowVisitorPost, protected bool, expiresAt int64) (Room, error) {
+	_, err := s.db.Exec(`INSERT INTO rooms (token, name, allow_visitor_post, protected, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		token, name, allowVisitorPost, protected, expiresAt, time.Now().UnixMilli())
 	if err != nil {
 		return Room{}, err
 	}
 	return s.Room(token)
 }
 
-func (s *Store) UpdateRoom(token, name string, allowVisitorPost bool, expiresAt int64) (Room, error) {
-	_, err := s.db.Exec(`UPDATE rooms SET name = ?, allow_visitor_post = ?, expires_at = ? WHERE token = ?`,
-		name, allowVisitorPost, expiresAt, token)
+func (s *Store) UpdateRoom(token, name string, allowVisitorPost, protected bool, expiresAt int64) (Room, error) {
+	_, err := s.db.Exec(`UPDATE rooms SET name = ?, allow_visitor_post = ?, protected = ?, expires_at = ? WHERE token = ?`,
+		name, allowVisitorPost, protected, expiresAt, token)
 	if err != nil {
 		return Room{}, err
 	}

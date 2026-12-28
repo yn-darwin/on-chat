@@ -13,6 +13,7 @@ const fileInput = $('file');
 const fileDraft = $('file-draft');
 const fileItems = $('file-items');
 const readersDialog = $('readers');
+const watermark = $('watermark');
 
 const adminMode = location.pathname.startsWith('/admin/');
 const token = location.pathname.split('/').pop();
@@ -51,6 +52,8 @@ let dragDepth = 0;
 let reporting = null;
 let readTimer = 0;
 let shownReceipt = 0;
+let watermarkTimer = 0;
+let watermarkIdentity = '';
 
 function loadVisitorId() {
   const key = 'onchat_visitor_id';
@@ -308,6 +311,7 @@ function render() {
   const expired = Boolean(room?.expires_at) && Date.now() >= room.expires_at;
   const muted = Boolean(room) && !room.allow_visitor_post;
   const archived = Boolean(room?.archived);
+  updateProtection();
   if (room) {
     $('name').textContent = room.name;
     document.title = room.name;
@@ -326,6 +330,117 @@ function render() {
   if (pending?.uploading) $('status').textContent = `正在上传文件 ${pending.uploaded + 1}/${pending.files.length}…`;
   else if (joined && $('status').textContent.startsWith('正在上传文件')) $('status').textContent = '已连接';
 }
+
+function protectionActive() {
+  return document.body.classList.contains('protected');
+}
+
+function protectionNotice(text = '防外泄模式：聊天内容已禁止复制、右键和拖拽') {
+  showNotice(text);
+}
+
+function drawWatermark() {
+  if (!protectionActive() || !watermarkIdentity) return;
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  const ratio = Math.min(window.devicePixelRatio || 1, 2);
+  watermark.width = Math.round(width * ratio);
+  watermark.height = Math.round(height * ratio);
+  const context = watermark.getContext('2d');
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  context.clearRect(0, 0, width, height);
+  context.font = '13px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
+  context.fillStyle = 'rgba(71, 85, 105, 0.16)';
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  const now = new Date().toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const label = `${watermarkIdentity} · ${now}`;
+  context.save();
+  context.translate(width / 2, height / 2);
+  context.rotate(-Math.PI / 12);
+  const span = Math.max(width, height) * 1.4;
+  for (let y = -span; y < span; y += 118) {
+    for (let x = -span; x < span; x += 270) {
+      context.fillText(label, x, y);
+    }
+  }
+  context.restore();
+}
+
+function updateProtection() {
+  const enabled = Boolean(room?.protected);
+  document.body.classList.toggle('protected', enabled);
+  if (!enabled) {
+    watermarkIdentity = '';
+    clearInterval(watermarkTimer);
+    watermarkTimer = 0;
+    window.removeEventListener('resize', drawWatermark);
+    const context = watermark.getContext('2d');
+    context?.clearRect(0, 0, watermark.width, watermark.height);
+    return;
+  }
+  const identity = self === null ? '' : memberName(self);
+  if (identity !== watermarkIdentity) {
+    watermarkIdentity = identity;
+    drawWatermark();
+  }
+  window.addEventListener('resize', drawWatermark, { passive: true });
+  if (!watermarkTimer) watermarkTimer = setInterval(drawWatermark, 30000);
+}
+
+function protectedSelectionInLog(event) {
+  if (!protectionActive()) return false;
+  const selection = window.getSelection();
+  return Boolean(selection && !selection.isCollapsed && selection.anchorNode && log.contains(selection.anchorNode));
+}
+
+document.addEventListener('copy', (event) => {
+  if (!protectedSelectionInLog(event)) return;
+  event.preventDefault();
+  event.clipboardData?.setData('text/plain', '');
+  protectionNotice();
+});
+
+document.addEventListener('cut', (event) => {
+  if (!protectedSelectionInLog(event)) return;
+  event.preventDefault();
+  protectionNotice();
+});
+
+document.addEventListener('contextmenu', (event) => {
+  if (protectionActive() && event.target instanceof Element && event.target.closest('#log')) {
+    event.preventDefault();
+  }
+});
+
+document.addEventListener('dragstart', (event) => {
+  if (protectionActive() && event.target instanceof Element && event.target.closest('#log')) {
+    event.preventDefault();
+  }
+});
+
+document.addEventListener('selectstart', (event) => {
+  if (protectionActive() && event.target instanceof Node && log.contains(event.target)) {
+    event.preventDefault();
+  }
+});
+
+document.addEventListener('keydown', (event) => {
+  if (!protectionActive() || !(event.metaKey || event.ctrlKey)) return;
+  const key = event.key.toLowerCase();
+  if (key === 'p' || key === 's') {
+    event.preventDefault();
+    protectionNotice('防外泄模式：禁止打印或保存页面');
+  }
+});
+
+list.addEventListener('click', (event) => {
+  if (!protectionActive()) return;
+  const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+  if (!link || !list.contains(link)) return;
+  event.preventDefault();
+  protectionNotice('防外泄模式：附件仅可在页面内查看，不能下载或打开原图');
+});
 
 function updateFilePreview() {
   if (renderedDraftVersion === draftVersion) return;

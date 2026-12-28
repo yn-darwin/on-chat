@@ -861,6 +861,43 @@ func TestArchiveRoom(t *testing.T) {
 	s.expect(late, "message")
 }
 
+func TestProtectedRoomSetting(t *testing.T) {
+	s := newServer(t)
+	var room Room
+	create := roomInput{Name: "保密房间", AllowVisitorPost: true, Protected: true}
+	if status := s.call("POST", s.admin+"/api/admin/rooms", create, &room); status != http.StatusCreated {
+		t.Fatalf("create protected room: status %d", status)
+	}
+	if !room.Protected {
+		t.Fatalf("created room is not protected: %+v", room)
+	}
+
+	visitor, welcome := s.visit(room, visitorA, 0)
+	if !welcome.Room.Protected {
+		t.Fatalf("visitor welcome is not protected: %+v", welcome.Room)
+	}
+	admin, _ := s.enterAsAdmin(room)
+
+	update := roomInput{Name: room.Name, AllowVisitorPost: true, Protected: false}
+	var updated Room
+	if status := s.call("PUT", s.admin+"/api/admin/rooms/"+room.Token, update, &updated); status != http.StatusOK {
+		t.Fatalf("update protected room: status %d", status)
+	}
+	if updated.Protected {
+		t.Fatalf("room still protected after update: %+v", updated)
+	}
+	if got := s.expect(visitor, "room").Room; got.Protected {
+		t.Fatalf("visitor did not receive protection update: %+v", got)
+	}
+	if got := s.expect(admin, "room").Room; got.Protected {
+		t.Fatalf("admin did not receive protection update: %+v", got)
+	}
+	stored, err := s.app.store.Room(room.Token)
+	if err != nil || stored.Protected {
+		t.Fatalf("stored protection = %+v, err %v", stored, err)
+	}
+}
+
 // Another process, such as a sqlite3 shell, may briefly hold the write lock.
 func TestWritesWaitForDatabaseLock(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "chat.db")

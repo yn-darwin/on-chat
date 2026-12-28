@@ -24,6 +24,7 @@ var upgrader = websocket.Upgrader{}
 type roomInput struct {
 	Name             string `json:"name"`
 	AllowVisitorPost bool   `json:"allow_visitor_post"`
+	Protected        bool   `json:"protected"`
 	ExpiresAt        int64  `json:"expires_at"`
 }
 
@@ -75,7 +76,7 @@ func (a *App) createRoom(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "过期时间必须晚于现在")
 		return
 	}
-	room, err := a.store.CreateRoom(randomToken(), roomDisplayName(in.Name), in.AllowVisitorPost, in.ExpiresAt)
+	room, err := a.store.CreateRoom(randomToken(), roomDisplayName(in.Name), in.AllowVisitorPost, in.Protected, in.ExpiresAt)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -88,7 +89,7 @@ func (a *App) updateRoom(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	room, err := a.hub.UpdateRoom(r.PathValue("token"), roomDisplayName(in.Name), in.AllowVisitorPost, in.ExpiresAt)
+	room, err := a.hub.UpdateRoom(r.PathValue("token"), roomDisplayName(in.Name), in.AllowVisitorPost, in.Protected, in.ExpiresAt)
 	switch {
 	case errors.Is(err, errNotFound):
 		writeError(w, http.StatusNotFound, "房间不存在")

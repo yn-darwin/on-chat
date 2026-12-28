@@ -60,6 +60,7 @@ button:disabled { opacity: .5; cursor: default; }
 .bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .filter { flex-direction: row; align-items: center; gap: 8px; margin: 0; color: var(--muted); font-size: 13px; }
 .filter select { padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font-size: 14px; }
+.hint { margin: -4px 0 0; font-size: 12px; line-height: 1.45; }
 
 .admin main { max-width: 640px; margin: 0 auto; padding: 16px; }
 .card { margin: 0 0 12px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
@@ -118,6 +119,32 @@ label.check { flex-direction: row; align-items: center; gap: 8px; }
 .readers-lists ul:empty::after { color: var(--muted); content: "暂无"; }
 #notice { margin: 0; padding: 8px 16px; background: #fdecec; color: var(--danger); text-align: center; }
 .readonly-banner { margin: 0; padding: 8px 16px; border-top: 1px solid var(--line); background: var(--warn-bg); color: var(--warn); text-align: center; font-size: 13px; }
+#watermark { display: none; position: fixed; inset: 0; z-index: 90; width: 100%; height: 100%; pointer-events: none; }
+body.protected #watermark { display: block; }
+body.protected #log,
+body.protected #log * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none;
+}
+body.protected #messages a { cursor: not-allowed; }
+@media print {
+  body.protected header,
+  body.protected #log,
+  body.protected #composer,
+  body.protected #notice,
+  body.protected #readonly,
+  body.protected #watermark,
+  body.protected dialog { display: none !important; }
+  body.protected::after {
+    display: block;
+    padding: 24px;
+    content: "保密内容，禁止打印或导出";
+    color: #111827;
+    font: 16px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    text-align: center;
+  }
+}
 #composer { display: flex; align-items: flex-end; gap: 8px; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--card); }
 .composer-field { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 #input { display: block; width: 100%; min-height: 42px; line-height: 1.5; max-height: 30vh; resize: none; }

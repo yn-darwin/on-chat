@@ -26,6 +26,8 @@
         <label>名称（可选）<input type="text" name="name" maxlength="60" placeholder="留空自动生成 ID"></label>
         <label>过期时间（留空表示永不过期）<input type="datetime-local" name="expires"></label>
         <label class="check"><input type="checkbox" name="allow" checked>允许访客发言</label>
+        <label class="check"><input type="checkbox" name="protected">防外泄模式</label>
+        <p class="hint muted">禁止选择、复制、右键、拖拽和打印聊天内容，并显示身份水印；浏览器无法阻止系统截屏或录屏。</p>
         <button type="submit">创建房间</button>
         <p class="error" role="alert"></p>
       </form>
@@ -55,6 +57,8 @@
         <label>名称（可选）<input type="text" name="name" maxlength="60" placeholder="留空自动生成 ID"></label>
         <label>过期时间（留空表示永不过期）<input type="datetime-local" name="expires"></label>
         <label class="check"><input type="checkbox" name="allow">允许访客发言</label>
+        <label class="check"><input type="checkbox" name="protected">防外泄模式</label>
+        <p class="hint muted">禁止选择、复制、右键、拖拽和打印聊天内容，并显示身份水印；浏览器无法阻止系统截屏或录屏。</p>
         <button type="submit">保存</button>
         <p class="error" role="alert"></p>
       </form>

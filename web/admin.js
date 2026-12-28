@@ -42,6 +42,7 @@ function roomSettings(fields) {
   return {
     name: fields.name.value,
     allow_visitor_post: fields.allow.checked,
+    protected: fields.protected.checked,
     expires_at: fields.expires.value ? new Date(fields.expires.value).getTime() : 0,
   };
 }
@@ -62,6 +63,7 @@ function roomItem(room) {
   $('.room-name', item).textContent = room.name;
   const tags = $('.tags', item);
   if (room.archived) tags.append(tag('已归档', 'warn'));
+  if (room.protected) tags.append(tag('防外泄', 'warn'));
   tags.append(room.allow_visitor_post ? tag('访客可发言') : tag('仅管理员发言', 'warn'));
   if (room.expires_at && Date.now() >= room.expires_at) tags.append(' ', tag('已过期', 'warn'));
   $('.created', item).textContent = formatTime(room.created_at);
@@ -87,6 +89,7 @@ function roomItem(room) {
   form.elements.name.value = room.name;
   form.elements.expires.value = toInputTime(room.expires_at);
   form.elements.allow.checked = room.allow_visitor_post;
+  form.elements.protected.checked = Boolean(room.protected);
   $('.settings', item).addEventListener('click', () => { form.hidden = !form.hidden; });
   const archive = $('.archive', item);
   archive.textContent = room.archived ? '取消归档' : '归档';
