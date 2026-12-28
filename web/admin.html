@@ -11,6 +11,14 @@
     <section id="dashboard">
       <header class="bar">
         <h1>房间管理</h1>
+        <label class="filter">
+          <span>显示</span>
+          <select id="room-filter">
+            <option value="active">进行中</option>
+            <option value="archived">已归档</option>
+            <option value="all">全部</option>
+          </select>
+        </label>
       </header>
       <p id="load-error" class="error" role="alert"></p>
       <form id="create" class="card">
@@ -30,6 +38,10 @@
   <template id="room-template">
     <li class="card">
       <div class="room-head"><strong class="room-name"></strong><span class="tags"></span></div>
+      <div class="times muted">
+        <span>创建时间 <span class="created"></span></span>
+        <span>到期时间 <span class="expires"></span></span>
+      </div>
       <div class="row">
         <input type="text" class="link" readonly aria-label="访客链接">
         <button type="button" class="copy ghost">复制链接</button>
@@ -37,6 +49,7 @@
       <div class="row">
         <a class="button enter">进入房间</a>
         <button type="button" class="settings ghost">设置</button>
+        <button type="button" class="archive ghost">归档</button>
       </div>
       <form class="edit" hidden>
         <label>名称（可选）<input type="text" name="name" maxlength="60" placeholder="留空自动生成 ID"></label>

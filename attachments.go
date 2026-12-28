@@ -49,6 +49,10 @@ func (a *App) visitorUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) upload(w http.ResponseWriter, r *http.Request, room Room) {
+	if room.Archived {
+		writeError(w, http.StatusForbidden, errArchived.Error())
+		return
+	}
 	if r.Header.Get("X-Onchat-Upload") != "1" {
 		writeError(w, http.StatusUnsupportedMediaType, "请使用页面中的上传控件")
 		return

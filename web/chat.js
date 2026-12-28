@@ -8,16 +8,23 @@ const composer = $('composer');
 const input = $('input');
 const send = $('send');
 const notice = $('notice');
+const readonlyBanner = $('readonly');
 const fileInput = $('file');
 const fileDraft = $('file-draft');
 const fileItems = $('file-items');
+const readersDialog = $('readers');
 
 const adminMode = location.pathname.startsWith('/admin/');
 const token = location.pathname.split('/').pop();
 const api = `${adminMode ? '/api/admin/rooms' : '/api/rooms'}/${token}`;
 const maxAttachments = 10;
+const maxReadMarks = 50;
 const visitorId = adminMode ? '' : loadVisitorId();
 const seen = new Set();
+const receipts = new Map(); // own messages: id → { audience, button }
+const readers = new Map(); // own messages: id → Set of the visitor numbers who saw it
+const unread = new Map(); // others' messages that have not been on screen: id → list item
+const toReport = new Set(); // ids that have been on screen, until the server knows
 
 let socket = null;
 let joined = false;
@@ -35,11 +42,15 @@ let retryTimer = 0;
 let noticeTimer = 0;
 let lastHeard = 0;
 let stick = true;
+let lastTop = 0;
 let selectedFiles = [];
 let draftVersion = 0;
 let renderedDraftVersion = -1;
 let previewURLs = [];
 let dragDepth = 0;
+let reporting = null;
+let readTimer = 0;
+let shownReceipt = 0;
 
 function loadVisitorId() {
   const key = 'onchat_visitor_id';
@@ -101,6 +112,102 @@ function fileIcon(file) {
   return icon;
 }
 
+function memberName(number) {
+  return number === 0 ? '管理员' : `访客 ${number}`;
+}
+
+// Whoever was in the room when a message was sent is expected to read it.
+// People who joined later are listed only once they have.
+function readStatus(id) {
+  const seenBy = readers.get(id) || new Set();
+  const waiting = [];
+  for (let number = 0; number <= receipts.get(id).audience; number += 1) {
+    if (number !== self && !seenBy.has(number)) waiting.push(number);
+  }
+  return { read: [...seenBy].sort((a, b) => a - b), waiting };
+}
+
+function updateReceipt(id) {
+  const { button } = receipts.get(id);
+  const { read, waiting } = readStatus(id);
+  const total = read.length + waiting.length;
+  const label = waiting.length ? `${read.length} 人已读，${waiting.length} 人未读` : `全部已读（${total} 人）`;
+  button.hidden = total === 0;
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.classList.toggle('all-read', waiting.length === 0);
+  button.querySelector('.receipt-read').setAttribute('stroke-dasharray', `${total ? read.length / total : 0} 1`);
+}
+
+function receiptButton(message) {
+  const button = $('receipt-template').content.firstElementChild.cloneNode(true);
+  button.addEventListener('click', () => {
+    shownReceipt = message.id;
+    renderReaders();
+    readersDialog.showModal();
+  });
+  receipts.set(message.id, { audience: message.audience, button });
+  updateReceipt(message.id);
+  return button;
+}
+
+function renderReaders() {
+  const { read, waiting } = readStatus(shownReceipt);
+  for (const [name, numbers] of [['read', read], ['unread', waiting]]) {
+    $(`${name}-count`).textContent = numbers.length;
+    $(`${name}-list`).replaceChildren(...numbers.map((number) => {
+      const entry = document.createElement('li');
+      entry.textContent = memberName(number);
+      return entry;
+    }));
+  }
+}
+
+// Readers are only ever added, so updates may arrive in any order.
+function applyReads(reads = []) {
+  for (const { id, readers: numbers } of reads) {
+    if (!readers.has(id)) readers.set(id, new Set());
+    for (const number of numbers) readers.get(id).add(number);
+    if (receipts.has(id)) updateReceipt(id);
+  }
+  if (!readersDialog.open) return;
+  if (receipts.has(shownReceipt)) renderReaders();
+  else readersDialog.close();
+}
+
+// A message has been seen once half of it is visible, or half a screen of a
+// long one, with its images no longer loading. An image that failed counts: some
+// formats never show in a browser, and the reader can still open the file.
+function onScreen(item, view) {
+  const box = item.getBoundingClientRect();
+  const visible = Math.min(box.bottom, view.bottom) - Math.max(box.top, view.top);
+  return visible > 0 && visible >= Math.min(box.height, view.height) / 2
+    && [...item.querySelectorAll('img')].every((image) => image.complete);
+}
+
+function checkReads() {
+  if (!readTimer) readTimer = setTimeout(noteReads, 300);
+}
+
+function noteReads() {
+  readTimer = 0;
+  if (stopped || document.visibilityState !== 'visible') return;
+  const view = log.getBoundingClientRect();
+  for (const [id, item] of unread) {
+    if (!onScreen(item, view)) continue;
+    unread.delete(id);
+    toReport.add(id);
+  }
+  reportReads();
+}
+
+function reportReads() {
+  if (reporting || !joined || !toReport.size) return;
+  lastRef += 1;
+  reporting = { ref: lastRef, ids: [...toReport].slice(0, maxReadMarks) };
+  socket.send(JSON.stringify({ type: 'read', ref: lastRef, message_ids: reporting.ids }));
+}
+
 function messageItem(message) {
   const mine = message.visitor_no === self;
   const fromAdmin = message.visitor_no === 0;
@@ -109,8 +216,7 @@ function messageItem(message) {
   item.classList.toggle('from-admin', fromAdmin);
   const meta = document.createElement('div');
   meta.className = 'meta';
-  const sender = fromAdmin ? '管理员' : `访客 ${message.visitor_no}`;
-  meta.textContent = `${sender}${mine ? '（我）' : ''} · ${formatTime(message.created_at)}`;
+  meta.textContent = `${memberName(message.visitor_no)}${mine ? '（我）' : ''} · ${formatTime(message.created_at)}`;
   const bubble = document.createElement('div');
   bubble.className = 'bubble';
   const attachments = message.attachments || [];
@@ -165,6 +271,15 @@ function messageItem(message) {
     bubble.textContent = message.body;
   }
   item.append(meta, bubble);
+  if (message.audience < 0) return item;
+  if (mine) {
+    const row = document.createElement('div');
+    row.className = 'sent';
+    row.append(receiptButton(message), bubble);
+    item.append(row);
+  } else {
+    unread.set(message.id, item);
+  }
   return item;
 }
 
@@ -180,28 +295,32 @@ function unseen(messages) {
 
 function follow() {
   if (stick) log.scrollTop = log.scrollHeight;
+  lastTop = log.scrollTop;
 }
 
 function appendMessages(messages) {
   list.append(...unseen(messages).map(messageItem));
   follow();
+  checkReads();
 }
 
 function render() {
   const expired = Boolean(room?.expires_at) && Date.now() >= room.expires_at;
   const muted = Boolean(room) && !room.allow_visitor_post;
+  const archived = Boolean(room?.archived);
   if (room) {
     $('name').textContent = room.name;
     document.title = room.name;
   }
   if (adminMode) {
     $('badge').hidden = false;
-    $('badge').textContent = expired ? '管理员 · 房间已过期' : muted ? '管理员 · 访客禁言中' : '管理员';
+    $('badge').textContent = archived ? '管理员 · 已归档' : expired ? '管理员 · 房间已过期' : muted ? '管理员 · 访客禁言中' : '管理员';
   }
-  input.disabled = !adminMode && muted;
-  input.placeholder = input.disabled ? '管理员已关闭访客发言' : '输入消息…';
-  send.disabled = input.disabled || !joined || pending !== null;
-  $('attach').disabled = input.disabled || pending !== null;
+  readonlyBanner.hidden = !archived;
+  input.disabled = archived || (!adminMode && muted);
+  input.placeholder = archived ? '房间已归档，仅可查看历史' : input.disabled ? '管理员已关闭访客发言' : '输入消息…';
+  send.disabled = archived || input.disabled || !joined || pending !== null;
+  $('attach').disabled = archived || input.disabled || pending !== null;
   fileDraft.hidden = selectedFiles.length === 0;
   updateFilePreview();
   if (pending?.uploading) $('status').textContent = `正在上传文件 ${pending.uploaded + 1}/${pending.files.length}…`;
@@ -286,24 +405,42 @@ function handle(event) {
       if (event.reset) {
         generation += 1;
         seen.clear();
+        receipts.clear();
+        unread.clear();
         list.replaceChildren();
         oldest = newest = 0;
         older.hidden = !event.has_more;
         stick = true;
       }
       appendMessages(event.messages);
+      applyReads(event.reads);
+      reportReads();
       $('status').textContent = '已连接';
       break;
     case 'message':
       appendMessages([event.message]);
       break;
+    case 'reads':
+      applyReads(event.reads);
+      return;
     case 'room':
       room = event.room;
       break;
     case 'ack':
+      if (reporting?.ref === event.ref) {
+        for (const id of reporting.ids) toReport.delete(id);
+        reporting = null;
+        reportReads();
+        return;
+      }
       if (pending?.ref === event.ref) settle();
       break;
     case 'error':
+      if (reporting?.ref === event.ref) {
+        reporting = null;
+        setTimeout(reportReads, 5000);
+        return;
+      }
       if (pending?.ref === event.ref) {
         restorePending();
         showNotice(event.error);
@@ -322,6 +459,7 @@ function disconnect() {
   socket.close();
   socket = null;
   joined = false;
+  reporting = null;
   if (pending) {
     restorePending();
     showNotice('连接中断，消息可能没有发出，请确认后重试');
@@ -368,7 +506,7 @@ function connect() {
   const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
   socket = new WebSocket(`${scheme}//${location.host}${api}/ws`);
   lastHeard = Date.now();
-  socket.onopen = () => socket.send(JSON.stringify({ type: 'hello', visitor_id: visitorId, after: newest }));
+  socket.onopen = () => socket.send(JSON.stringify({ type: 'hello', visitor_id: visitorId, after: newest, oldest }));
   socket.onmessage = (event) => {
     lastHeard = Date.now();
     handle(JSON.parse(event.data));
@@ -555,16 +693,32 @@ input.addEventListener('keydown', (event) => {
 });
 input.addEventListener('input', resizeInput);
 send.addEventListener('pointerdown', (event) => event.preventDefault());
+// Only scrolling up stops the log from following new messages. A gap alone may
+// just mean that an image has loaded since this event was queued.
 log.addEventListener('scroll', () => {
-  stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  if (log.scrollHeight - log.scrollTop - log.clientHeight < 80) stick = true;
+  else if (log.scrollTop < lastTop) stick = false;
+  lastTop = log.scrollTop;
+  checkReads();
 }, { passive: true });
-new ResizeObserver(follow).observe(log);
+const layout = new ResizeObserver(() => {
+  follow();
+  checkReads();
+});
+layout.observe(log);
+layout.observe(list);
+for (const type of ['load', 'error']) list.addEventListener(type, checkReads, true);
+readersDialog.addEventListener('click', (event) => {
+  if (event.target === readersDialog) readersDialog.close();
+});
 
 older.addEventListener('click', async () => {
   const asked = generation;
   older.disabled = true;
   try {
-    const response = await fetch(`${api}/messages?before=${oldest}`);
+    const response = await fetch(`${api}/messages?before=${oldest}`, {
+      headers: adminMode ? {} : { 'X-Visitor-ID': visitorId },
+    });
     if (!response.ok) throw new Error();
     const page = await response.json();
     if (asked !== generation) return;
@@ -572,6 +726,8 @@ older.addEventListener('click', async () => {
     list.prepend(...unseen(page.messages).map(messageItem));
     older.hidden = !page.has_more;
     log.scrollTop += log.scrollHeight - height;
+    applyReads(page.reads);
+    checkReads();
   } catch {
     showNotice('加载失败，请重试');
   } finally {
@@ -583,6 +739,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   checkAlive();
   open();
+  checkReads();
 });
 window.addEventListener('online', reconnect);
 setInterval(checkAlive, 5000);

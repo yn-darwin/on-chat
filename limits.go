@@ -20,7 +20,12 @@ const (
 	ipSendRate    = 2.0
 	ipUploadBurst = 20
 	ipUploadRate  = 1.0
-	ipIdleTTL     = time.Minute
+	ipReadBurst   = 3000
+	ipReadRate    = 300.0
+	// A page of history can list many readers, which makes it slow to load.
+	ipHistoryBurst = 60
+	ipHistoryRate  = 5.0
+	ipIdleTTL      = time.Minute
 )
 
 type rateLimit struct {
@@ -33,13 +38,17 @@ func newRateLimit(burst, rate float64) rateLimit {
 }
 
 func (l *rateLimit) allow() bool {
+	return l.take(1)
+}
+
+func (l *rateLimit) take(count float64) bool {
 	now := time.Now()
 	l.tokens = min(l.burst, l.tokens+now.Sub(l.last).Seconds()*l.rate)
 	l.last = now
-	if l.tokens < 1 {
+	if l.tokens < count {
 		return false
 	}
-	l.tokens--
+	l.tokens -= count
 	return true
 }
 
@@ -48,6 +57,8 @@ type ipUsage struct {
 	idleSince    time.Time
 	joins, sends rateLimit
 	uploads      rateLimit
+	reads        rateLimit
+	pages        rateLimit
 }
 
 type ipLimiter struct {
@@ -92,6 +103,19 @@ func (l *ipLimiter) upload(key string) bool {
 	return l.usageLocked(key).uploads.allow()
 }
 
+// read charges for each message marked as read, not for each request.
+func (l *ipLimiter) read(key string, count int) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.usageLocked(key).reads.take(float64(count))
+}
+
+func (l *ipLimiter) history(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.usageLocked(key).pages.allow()
+}
+
 // prune forgets addresses idle long enough for their budgets to be full again.
 func (l *ipLimiter) prune() {
 	l.mu.Lock()
@@ -111,6 +135,8 @@ func (l *ipLimiter) usageLocked(key string) *ipUsage {
 			joins:     newRateLimit(ipJoinBurst, ipJoinRate),
 			sends:     newRateLimit(ipSendBurst, ipSendRate),
 			uploads:   newRateLimit(ipUploadBurst, ipUploadRate),
+			reads:     newRateLimit(ipReadBurst, ipReadRate),
+			pages:     newRateLimit(ipHistoryBurst, ipHistoryRate),
 		}
 		l.ips[key] = usage
 	}

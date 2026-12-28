@@ -49,6 +49,7 @@ func (a *App) AdminHandler() http.Handler {
 	mux.HandleFunc("POST /api/admin/rooms", jsonOnly(a.createRoom))
 	mux.HandleFunc("GET /api/admin/rooms/{token}", a.adminRoom)
 	mux.HandleFunc("PUT /api/admin/rooms/{token}", jsonOnly(a.updateRoom))
+	mux.HandleFunc("POST /api/admin/rooms/{token}/archive", jsonOnly(a.archiveRoom))
 	mux.HandleFunc("GET /api/admin/rooms/{token}/messages", a.adminHistory)
 	mux.HandleFunc("POST /api/admin/rooms/{token}/attachments", a.adminUpload)
 	mux.HandleFunc("GET /api/admin/rooms/{token}/attachments/{attachment}", a.adminAttachment)

@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
+	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,20 +18,24 @@ import (
 )
 
 const (
-	pageSize       = 50
-	maxCatchUp     = 500
-	maxBodyRunes   = 2000
-	maxAttachments = 10
-	maxFrameSize   = 16 << 10
-	sendBuffer     = 64
-	visitorBurst   = 5
-	visitorRate    = 1.0
-	helloTimeout   = 10 * time.Second
-	writeTimeout   = 10 * time.Second
-	pongTimeout      = 60 * time.Second
-	pingInterval     = 25 * time.Second
-	closeGrace       = 2 * time.Second
-	defaultOrphanTTL = 24 * time.Hour
+	pageSize          = 50
+	maxCatchUp        = 500
+	maxReadSync       = 200
+	maxReadMarks      = 50
+	maxPendingReads   = 10000
+	maxBodyRunes      = 2000
+	maxAttachments    = 10
+	maxFrameSize      = 16 << 10
+	sendBuffer        = 64
+	visitorBurst      = 5
+	visitorRate       = 1.0
+	helloTimeout      = 10 * time.Second
+	writeTimeout      = 10 * time.Second
+	pongTimeout       = 60 * time.Second
+	pingInterval      = 25 * time.Second
+	closeGrace        = 2 * time.Second
+	readFlushInterval = 500 * time.Millisecond
+	defaultOrphanTTL  = 24 * time.Hour
 )
 
 // Browsers hide protocol pings from scripts, so clients also get one they can
@@ -42,12 +49,14 @@ func (e userError) Error() string { return string(e) }
 const (
 	errMuted       = userError("当前房间仅管理员可以发言")
 	errExpired     = userError("房间已过期")
+	errArchived    = userError("房间已归档，仅可查看历史")
 	errLength      = userError("消息不能为空，且最多 2000 字")
 	errAttachment  = userError("文件不存在或已被发送")
 	errAttachments = userError("一条消息最多附带 10 个文件")
 	errTooFast     = userError("发送太快了，请稍后再试")
 	errClosed      = userError("连接已关闭")
 	errVisitorID   = userError("无效的访客标识")
+	errReadMarks   = userError("一次最多标记 50 条已读")
 )
 
 var visitorIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -62,6 +71,7 @@ type Hub struct {
 
 	mu     sync.Mutex
 	rooms  map[int64]*liveRoom
+	reads  map[ReadMark]struct{}
 	closed bool
 }
 
@@ -86,6 +96,7 @@ func NewHub(store *Store) *Hub {
 		limits:    newIPLimiter(),
 		orphanTTL: defaultOrphanTTL,
 		rooms:     map[int64]*liveRoom{},
+		reads:     map[ReadMark]struct{}{},
 	}
 }
 
@@ -98,12 +109,13 @@ func (h *Hub) Serve(conn *websocket.Conn, token string, admin bool, ip string) {
 		Type      string `json:"type"`
 		VisitorID string `json:"visitor_id"`
 		After     int64  `json:"after"`
+		Oldest    int64  `json:"oldest"`
 	}
 	if err := conn.ReadJSON(&hello); err != nil || hello.Type != "hello" {
 		return
 	}
 	c := &client{conn: conn, send: make(chan []byte, sendBuffer), token: token, admin: admin, ip: ip}
-	if err := h.join(c, hello.VisitorID, hello.After); err != nil {
+	if err := h.join(c, hello.VisitorID, hello.After, hello.Oldest); err != nil {
 		var expected userError
 		if !errors.As(err, &expected) {
 			log.Printf("join room: %v", err)
@@ -126,9 +138,14 @@ func (h *Hub) Serve(conn *websocket.Conn, token string, admin bool, ip string) {
 			Ref           int64   `json:"ref"`
 			Body          string  `json:"body"`
 			AttachmentIDs []int64 `json:"attachment_ids"`
+			MessageIDs    []int64 `json:"message_ids"`
 		}
 		if err := conn.ReadJSON(&in); err != nil {
 			return
+		}
+		if in.Type == "read" {
+			h.reply(c, in.Ref, h.read(c, in.MessageIDs))
+			continue
 		}
 		if in.Type != "send" {
 			continue
@@ -151,7 +168,9 @@ func (h *Hub) Serve(conn *websocket.Conn, token string, admin bool, ip string) {
 	}
 }
 
-func (h *Hub) join(c *client, visitorID string, after int64) error {
+// join admits a client that already shows the messages from oldest to after, or
+// none if after is 0.
+func (h *Hub) join(c *client, visitorID string, after, oldest int64) error {
 	if !c.admin && !visitorIDPattern.MatchString(visitorID) {
 		return errVisitorID
 	}
@@ -176,6 +195,13 @@ func (h *Hub) join(c *client, visitorID string, after int64) error {
 	if err != nil {
 		return err
 	}
+	if reset && len(messages) > 0 {
+		oldest = messages[0].ID
+	}
+	reads, err := h.store.Reads(room.ID, c.visitorNo, oldest, math.MaxInt64)
+	if err != nil {
+		return err
+	}
 	live := h.rooms[room.ID]
 	if live == nil {
 		live = &liveRoom{clients: map[*client]struct{}{}}
@@ -186,7 +212,7 @@ func (h *Hub) join(c *client, visitorID string, after int64) error {
 	c.roomID = room.ID
 	c.send <- encode(map[string]any{
 		"type": "welcome", "self": c.visitorNo, "room": room,
-		"messages": messages, "has_more": hasMore, "reset": reset,
+		"messages": messages, "has_more": hasMore, "reset": reset, "reads": reads,
 	})
 	return nil
 }
@@ -233,6 +259,9 @@ func (h *Hub) post(c *client, body string, attachmentIDs []int64) error {
 			return errMuted
 		}
 	}
+	if room.Archived {
+		return errArchived
+	}
 	attachments := make([]Attachment, 0, len(attachmentIDs))
 	for _, attachmentID := range attachmentIDs {
 		stored, err := h.store.Attachment(room.ID, attachmentID)
@@ -255,6 +284,70 @@ func (h *Hub) post(c *client, body string, attachmentIDs []int64) error {
 		h.broadcastLocked(room.ID, encode(map[string]any{"type": "message", "message": message}))
 	}
 	return nil
+}
+
+// read notes which messages c has seen. Run saves the notes in batches, so a
+// message seen by a full room costs one write rather than one per reader.
+func (h *Hub) read(c *client, messageIDs []int64) error {
+	if len(messageIDs) > maxReadMarks {
+		return errReadMarks
+	}
+	if !c.admin && !h.limits.read(c.ip, len(messageIDs)) {
+		return errTooFast
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.joinedLocked(c) {
+		return errClosed
+	}
+	if len(h.reads)+len(messageIDs) > maxPendingReads {
+		return errTooFast
+	}
+	for _, messageID := range messageIDs {
+		h.reads[ReadMark{RoomID: c.roomID, MessageID: messageID, Reader: c.visitorNo}] = struct{}{}
+	}
+	return nil
+}
+
+func (h *Hub) flushReads() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.flushReadsLocked()
+}
+
+// flushReadsLocked saves the noted reads and tells the senders, and nobody else,
+// who has now seen their messages. If saving fails, the next flush tries again.
+func (h *Hub) flushReadsLocked() {
+	if len(h.reads) == 0 {
+		return
+	}
+	added, err := h.store.MarkRead(slices.Collect(maps.Keys(h.reads)))
+	if err != nil {
+		log.Printf("mark read: %v", err)
+		return
+	}
+	clear(h.reads)
+	type member struct {
+		roomID    int64
+		visitorNo int
+	}
+	news := map[member][]MessageReads{}
+	for _, mark := range added {
+		sender := member{mark.RoomID, mark.Sender}
+		news[sender] = append(news[sender], MessageReads{ID: mark.MessageID, Readers: []int{mark.Reader}})
+	}
+	for sender, reads := range news {
+		live := h.rooms[sender.roomID]
+		if live == nil {
+			continue
+		}
+		event := encode(map[string]any{"type": "reads", "reads": reads})
+		for c := range live.clients {
+			if c.visitorNo == sender.visitorNo {
+				h.sendLocked(c, event)
+			}
+		}
+	}
 }
 
 func (h *Hub) reply(c *client, ref int64, err error) {
@@ -289,10 +382,23 @@ func (h *Hub) UpdateRoom(token, name string, allowVisitorPost bool, expiresAt in
 	return room, nil
 }
 
+func (h *Hub) SetRoomArchived(token string, archived bool) (Room, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	room, err := h.store.SetRoomArchived(token, archived)
+	if err != nil {
+		return Room{}, err
+	}
+	h.broadcastLocked(room.ID, encode(map[string]any{"type": "room", "room": room}))
+	return room, nil
+}
+
 // Run does the periodic housekeeping.
 func (h *Hub) Run(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	readTicker := time.NewTicker(readFlushInterval)
+	defer readTicker.Stop()
 	orphanTTL := h.orphanTTL
 	if orphanTTL <= 0 {
 		orphanTTL = defaultOrphanTTL
@@ -303,6 +409,8 @@ func (h *Hub) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-readTicker.C:
+			h.flushReads()
 		case <-ticker.C:
 			h.expireRooms()
 			h.limits.prune()
@@ -345,6 +453,7 @@ func (h *Hub) expireLocked(roomID int64) {
 func (h *Hub) Close() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.flushReadsLocked()
 	h.closed = true
 	for _, live := range h.rooms {
 		for c := range live.clients {

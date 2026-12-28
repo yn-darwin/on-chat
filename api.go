@@ -13,7 +13,10 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const maxNameRunes = 60
+const (
+	maxNameRunes = 60
+	nobody       = -1
+)
 
 // The zero Upgrader rejects cross-origin handshakes.
 var upgrader = websocket.Upgrader{}
@@ -96,6 +99,24 @@ func (a *App) updateRoom(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (a *App) archiveRoom(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Archived bool `json:"archived"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	room, err := a.hub.SetRoomArchived(r.PathValue("token"), in.Archived)
+	switch {
+	case errors.Is(err, errNotFound):
+		writeError(w, http.StatusNotFound, "房间不存在")
+	case err != nil:
+		internalError(w, err)
+	default:
+		writeJSON(w, http.StatusOK, room)
+	}
+}
+
 func (a *App) findRoom(w http.ResponseWriter, r *http.Request) (Room, bool) {
 	room, err := a.store.Room(r.PathValue("token"))
 	switch {
@@ -133,24 +154,47 @@ func (a *App) visitorRoom(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) adminHistory(w http.ResponseWriter, r *http.Request) {
 	if room, ok := a.findRoom(w, r); ok {
-		a.writeHistory(w, r, room)
+		a.writeHistory(w, r, room, 0)
 	}
 }
 
+// visitorHistory needs no visitor id, but only shows who read a message to the
+// visitor who sent it.
 func (a *App) visitorHistory(w http.ResponseWriter, r *http.Request) {
-	if room, ok := a.findOpenRoom(w, r); ok {
-		a.writeHistory(w, r, room)
+	if !a.hub.limits.history(ipKey(clientIP(r, a.trustedProxies))) {
+		writeError(w, http.StatusTooManyRequests, "加载过于频繁，请稍后再试")
+		return
 	}
+	room, ok := a.findOpenRoom(w, r)
+	if !ok {
+		return
+	}
+	viewer, err := a.store.FindVisitor(room.ID, r.Header.Get("X-Visitor-ID"))
+	if errors.Is(err, errNotFound) {
+		viewer = nobody
+	} else if err != nil {
+		internalError(w, err)
+		return
+	}
+	a.writeHistory(w, r, room, viewer)
 }
 
-func (a *App) writeHistory(w http.ResponseWriter, r *http.Request, room Room) {
+func (a *App) writeHistory(w http.ResponseWriter, r *http.Request, room Room, viewer int) {
 	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
 	messages, hasMore, err := a.store.History(room.ID, before, pageSize)
 	if err != nil {
 		internalError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"messages": messages, "has_more": hasMore})
+	reads := []MessageReads{}
+	if len(messages) > 0 {
+		reads, err = a.store.Reads(room.ID, viewer, messages[0].ID, messages[len(messages)-1].ID)
+		if err != nil {
+			internalError(w, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"messages": messages, "has_more": hasMore, "reads": reads})
 }
 
 func (a *App) adminSocket(w http.ResponseWriter, r *http.Request) {

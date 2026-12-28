@@ -2,6 +2,7 @@
 
 const $ = (selector, root = document) => root.querySelector(selector);
 let publicURL = '';
+let roomFilter = 'active';
 
 async function request(method, url, body) {
   const response = await fetch(url, {
@@ -52,20 +53,19 @@ function tag(text, kind = '') {
   return element;
 }
 
-function expiryTag(expiresAt) {
-  if (!expiresAt) return tag('永久有效');
-  if (Date.now() >= expiresAt) return tag('已过期', 'warn');
-  return tag(`有效至 ${new Date(expiresAt).toLocaleString('zh-CN', { dateStyle: 'short', timeStyle: 'short' })}`);
+function formatTime(ms) {
+  return new Date(ms).toLocaleString('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
 }
 
 function roomItem(room) {
   const item = $('#room-template').content.firstElementChild.cloneNode(true);
   $('.room-name', item).textContent = room.name;
-  $('.tags', item).append(
-    room.allow_visitor_post ? tag('访客可发言') : tag('仅管理员发言', 'warn'),
-    ' ',
-    expiryTag(room.expires_at),
-  );
+  const tags = $('.tags', item);
+  if (room.archived) tags.append(tag('已归档', 'warn'));
+  tags.append(room.allow_visitor_post ? tag('访客可发言') : tag('仅管理员发言', 'warn'));
+  if (room.expires_at && Date.now() >= room.expires_at) tags.append(' ', tag('已过期', 'warn'));
+  $('.created', item).textContent = formatTime(room.created_at);
+  $('.expires', item).textContent = room.expires_at ? formatTime(room.expires_at) : '永不过期';
 
   const link = $('.link', item);
   link.value = `${publicURL}/room/${room.token}`;
@@ -88,6 +88,22 @@ function roomItem(room) {
   form.elements.expires.value = toInputTime(room.expires_at);
   form.elements.allow.checked = room.allow_visitor_post;
   $('.settings', item).addEventListener('click', () => { form.hidden = !form.hidden; });
+  const archive = $('.archive', item);
+  archive.textContent = room.archived ? '取消归档' : '归档';
+  archive.addEventListener('click', async () => {
+    if (!room.archived && !window.confirm(`确定归档「${room.name}」？归档后所有人只能查看历史，不能发送消息或附件。`)) return;
+    archive.disabled = true;
+    $('#load-error').textContent = '';
+    try {
+      await request('POST', `/api/admin/rooms/${room.token}/archive`, { archived: !room.archived });
+      roomFilter = room.archived ? 'active' : 'archived';
+      $('#room-filter').value = roomFilter;
+      await showDashboard();
+    } catch (failure) {
+      $('#load-error').textContent = failure.message;
+      archive.disabled = false;
+    }
+  });
   onSubmit(form, async (fields) => {
     await request('PUT', `/api/admin/rooms/${room.token}`, roomSettings(fields));
     await showDashboard();
@@ -95,12 +111,30 @@ function roomItem(room) {
   return item;
 }
 
+function visibleRooms(rooms) {
+  if (roomFilter === 'all') return rooms;
+  return rooms.filter((room) => room.archived === (roomFilter === 'archived'));
+}
+
 async function showDashboard() {
   const { rooms, public_url } = await request('GET', '/api/admin/rooms');
   publicURL = public_url;
-  $('#rooms').replaceChildren(...rooms.map(roomItem));
-  $('#empty').hidden = rooms.length > 0;
+  const visible = visibleRooms(rooms);
+  $('#rooms').replaceChildren(...visible.map(roomItem));
+  $('#empty').hidden = visible.length > 0;
+  $('#empty').textContent = roomFilter === 'archived'
+    ? '还没有归档房间。'
+    : roomFilter === 'active'
+      ? '没有进行中的房间，可切换到「全部」或「已归档」查看。'
+      : '还没有房间。';
 }
+
+$('#room-filter').addEventListener('change', (event) => {
+  roomFilter = event.target.value;
+  showDashboard().catch((failure) => {
+    $('#load-error').textContent = failure.message;
+  });
+});
 
 onSubmit($('#create'), async (fields) => {
   await request('POST', '/api/admin/rooms', roomSettings(fields));

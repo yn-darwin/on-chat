@@ -19,6 +19,7 @@
     <button id="older" type="button" class="ghost" hidden>加载更早的消息</button>
     <ol id="messages" aria-live="polite"></ol>
   </main>
+  <p id="readonly" class="readonly-banner" role="status" hidden>房间已归档，仅可查看历史消息和附件</p>
   <p id="notice" role="alert" hidden></p>
   <form id="composer">
     <input id="file" type="file" multiple hidden>
@@ -35,6 +36,33 @@
     </div>
     <button id="send" type="submit" disabled>发送</button>
   </form>
+
+  <template id="receipt-template">
+    <button type="button" class="receipt">
+      <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke-width="2" aria-hidden="true">
+        <circle class="receipt-ring" cx="8" cy="8" r="6.5"/>
+        <circle class="receipt-read" cx="8" cy="8" r="6.5" pathLength="1" transform="rotate(-90 8 8)"/>
+        <path class="receipt-tick" d="M5.2 8.2l2 2 3.6-4"/>
+      </svg>
+    </button>
+  </template>
+  <dialog id="readers" aria-labelledby="readers-title">
+    <form method="dialog" class="readers-head">
+      <h2 id="readers-title">阅读情况</h2>
+      <button type="submit" class="ghost" aria-label="关闭">×</button>
+    </form>
+    <div class="readers-lists">
+      <section>
+        <h3>已读 <span id="read-count"></span></h3>
+        <ul id="read-list"></ul>
+      </section>
+      <section>
+        <h3>未读 <span id="unread-count"></span></h3>
+        <ul id="unread-list"></ul>
+      </section>
+    </div>
+  </dialog>
+
   <script src="/static/chat.js"></script>
 </body>
 </html>

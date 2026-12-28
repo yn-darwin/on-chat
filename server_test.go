@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -36,16 +38,17 @@ type testServer struct {
 }
 
 type wsEvent struct {
-	Type     string    `json:"type"`
-	Self     int       `json:"self"`
-	Room     Room      `json:"room"`
-	Messages []Message `json:"messages"`
-	Message  Message   `json:"message"`
-	Error    string    `json:"error"`
-	Reason   string    `json:"reason"`
-	Ref      int64     `json:"ref"`
-	HasMore  bool      `json:"has_more"`
-	Reset    bool      `json:"reset"`
+	Type     string         `json:"type"`
+	Self     int            `json:"self"`
+	Room     Room           `json:"room"`
+	Messages []Message      `json:"messages"`
+	Message  Message        `json:"message"`
+	Reads    []MessageReads `json:"reads"`
+	Error    string         `json:"error"`
+	Reason   string         `json:"reason"`
+	Ref      int64          `json:"ref"`
+	HasMore  bool           `json:"has_more"`
+	Reset    bool           `json:"reset"`
 }
 
 // shortDir exists because Unix socket paths are limited to about 100 bytes,
@@ -151,14 +154,14 @@ func wsURL(url string) string {
 	return "ws" + strings.TrimPrefix(url, "http")
 }
 
-func (s *testServer) dial(url string, header http.Header, visitorID string, after int64) (*websocket.Conn, wsEvent) {
+func (s *testServer) dial(url string, header http.Header, visitorID string, after, oldest int64) (*websocket.Conn, wsEvent) {
 	s.t.Helper()
 	conn, response, err := websocket.DefaultDialer.Dial(wsURL(url), header)
 	if err != nil {
 		s.t.Fatalf("dial %s: %v (%v)", url, err, response)
 	}
 	s.t.Cleanup(func() { conn.Close() })
-	if err := conn.WriteJSON(map[string]any{"type": "hello", "visitor_id": visitorID, "after": after}); err != nil {
+	if err := conn.WriteJSON(map[string]any{"type": "hello", "visitor_id": visitorID, "after": after, "oldest": oldest}); err != nil {
 		s.t.Fatal(err)
 	}
 	return conn, s.expect(conn, "welcome")
@@ -166,14 +169,20 @@ func (s *testServer) dial(url string, header http.Header, visitorID string, afte
 
 func (s *testServer) visit(room Room, visitorID string, after int64) (*websocket.Conn, wsEvent) {
 	s.t.Helper()
-	return s.dial(s.public+"/api/rooms/"+room.Token+"/ws", nil, visitorID, after)
+	return s.resume(room, visitorID, after, 0)
+}
+
+// resume reconnects a page that already shows the messages from oldest to after.
+func (s *testServer) resume(room Room, visitorID string, after, oldest int64) (*websocket.Conn, wsEvent) {
+	s.t.Helper()
+	return s.dial(s.public+"/api/rooms/"+room.Token+"/ws", nil, visitorID, after, oldest)
 }
 
 // enterAsAdmin sends the Origin a browser would, which only passes if the proxy
 // preserves the Host.
 func (s *testServer) enterAsAdmin(room Room) (*websocket.Conn, wsEvent) {
 	s.t.Helper()
-	return s.dial(s.admin+"/api/admin/rooms/"+room.Token+"/ws", http.Header{"Origin": {s.admin}}, "", 0)
+	return s.dial(s.admin+"/api/admin/rooms/"+room.Token+"/ws", http.Header{"Origin": {s.admin}}, "", 0, 0)
 }
 
 func (s *testServer) expect(conn *websocket.Conn, kind string) wsEvent {
@@ -194,6 +203,35 @@ func (s *testServer) say(conn *websocket.Conn, body string) {
 	if err := conn.WriteJSON(map[string]any{"type": "send", "ref": 1, "body": body}); err != nil {
 		s.t.Fatal(err)
 	}
+}
+
+func (s *testServer) markRead(conn *websocket.Conn, messageIDs ...int64) {
+	s.t.Helper()
+	if err := conn.WriteJSON(map[string]any{"type": "read", "ref": 1, "message_ids": messageIDs}); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// historyReads is what the newest page of history tells visitorID about reads.
+func (s *testServer) historyReads(base string, room Room, visitorID string) []MessageReads {
+	s.t.Helper()
+	request, err := http.NewRequest("GET", base+"/"+room.Token+"/messages", nil)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if visitorID != "" {
+		request.Header.Set("X-Visitor-ID", visitorID)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var page struct{ Reads []MessageReads }
+	if err := json.NewDecoder(response.Body).Decode(&page); err != nil {
+		s.t.Fatal(err)
+	}
+	return page.Reads
 }
 
 func (s *testServer) sayAttachment(conn *websocket.Conn, body string, attachmentID int64) {
@@ -483,6 +521,9 @@ func TestPerIPLimits(t *testing.T) {
 	if ipKey("2001:db8:1:2::1") == ipKey("2001:db8:1:3::1") || ipKey("203.0.113.7") == ipKey("203.0.113.8") {
 		t.Error("unrelated addresses share a limit")
 	}
+	if !limits.read("c", ipReadBurst) || limits.read("c", maxReadMarks) {
+		t.Error("reads are not charged per message")
+	}
 
 	s := newServer(t)
 	room := s.createRoom(true)
@@ -493,6 +534,22 @@ func TestPerIPLimits(t *testing.T) {
 	s.say(visitor, "换个连接再刷")
 	if got := s.expect(visitor, "error"); got.Error != errTooFast.Error() {
 		t.Errorf("fresh connection over the address budget: %+v", got)
+	}
+
+	s.app.hub.limits.read("127.0.0.1", ipReadBurst)
+	s.markRead(visitor, make([]int64, maxReadMarks)...)
+	if got := s.expect(visitor, "error"); got.Error != errTooFast.Error() {
+		t.Errorf("reads over the address budget: %+v", got)
+	}
+	history := s.public + "/api/rooms/" + room.Token + "/messages"
+	if status := s.call("GET", history, nil, nil); status != 200 {
+		t.Errorf("history: status %d", status)
+	}
+	for range ipHistoryBurst {
+		s.app.hub.limits.history("127.0.0.1")
+	}
+	if status := s.call("GET", history, nil, nil); status != 429 {
+		t.Errorf("history over the address budget: status %d", status)
 	}
 }
 
@@ -572,8 +629,361 @@ func TestMutedRoom(t *testing.T) {
 		t.Fatalf("muted post: %+v", got)
 	}
 	s.say(admin, "公告")
-	if got := s.expect(visitor, "message").Message.Body; got != "公告" {
-		t.Fatalf("admin post while muted: %q", got)
+	announcement := s.expect(visitor, "message").Message
+	if announcement.Body != "公告" {
+		t.Fatalf("admin post while muted: %q", announcement.Body)
+	}
+	s.expect(admin, "message")
+	s.expect(admin, "ack")
+	s.markRead(visitor, announcement.ID)
+	s.expect(visitor, "ack")
+	if got := s.expect(admin, "reads").Reads; len(got) != 1 || got[0].ID != announcement.ID {
+		t.Fatalf("read by a muted visitor: %+v", got)
+	}
+}
+
+func TestReadReceipts(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "chat.db")
+	s := startServer(t, dbPath)
+	room, other := s.createRoom(true), s.createRoom(true)
+	a, _ := s.visit(room, visitorA, 0)
+	b, _ := s.visit(room, visitorB, 0)
+	admin, _ := s.enterAsAdmin(room)
+	elsewhere, _ := s.enterAsAdmin(other)
+	s.say(elsewhere, "别的房间")
+	foreign := s.expect(elsewhere, "message").Message
+	s.expect(elsewhere, "ack")
+
+	expectReads := func(got []MessageReads, want ...MessageReads) {
+		t.Helper()
+		if len(got) != len(want) || len(want) > 0 && !reflect.DeepEqual(got, want) {
+			t.Fatalf("reads: got %+v, want %+v", got, want)
+		}
+	}
+	markRead := func(conn *websocket.Conn, messageIDs ...int64) {
+		t.Helper()
+		s.markRead(conn, messageIDs...)
+		s.expect(conn, "ack")
+	}
+
+	s.say(admin, "通知")
+	notice := s.expect(admin, "message").Message
+	s.expect(admin, "ack")
+	s.expect(a, "message")
+	s.expect(b, "message")
+	if notice.Audience != 2 {
+		t.Fatalf("audience of a message to two visitors: %+v", notice)
+	}
+
+	markRead(admin, notice.ID)
+	markRead(a, notice.ID, foreign.ID, 999)
+	expectReads(s.expect(admin, "reads").Reads, MessageReads{notice.ID, []int{1}})
+	markRead(a, notice.ID)
+	markRead(b, notice.ID)
+	expectReads(s.expect(admin, "reads").Reads, MessageReads{notice.ID, []int{2}})
+	_, foreignRoom := s.enterAsAdmin(other)
+	expectReads(foreignRoom.Reads)
+
+	s.say(a, "收到")
+	reply := s.expect(a, "message").Message
+	s.expect(a, "ack")
+	s.expect(b, "message")
+	s.expect(admin, "message")
+	markRead(admin, reply.ID)
+	expectReads(s.expect(a, "reads").Reads, MessageReads{reply.ID, []int{0}})
+
+	late, welcome := s.visit(room, visitorC, 0)
+	expectReads(welcome.Reads)
+	markRead(late, notice.ID)
+	expectReads(s.expect(admin, "reads").Reads, MessageReads{notice.ID, []int{3}})
+
+	byEveryone := MessageReads{notice.ID, []int{1, 2, 3}}
+	byAdmin := MessageReads{reply.ID, []int{0}}
+	_, reopened := s.enterAsAdmin(room)
+	expectReads(reopened.Reads, byEveryone)
+	if reopened.Messages[0].Audience != 2 {
+		t.Errorf("a late visitor changed the audience: %+v", reopened.Messages[0])
+	}
+	for oldest, want := range map[int64][]MessageReads{reply.ID: {byAdmin}, reply.ID + 1: nil} {
+		_, resumed := s.resume(room, visitorA, reply.ID+1, oldest)
+		if resumed.Reset || len(resumed.Messages) != 0 {
+			t.Fatalf("resume from %d: %+v", oldest, resumed)
+		}
+		expectReads(resumed.Reads, want...)
+	}
+
+	adminAPI, publicAPI := s.admin+"/api/admin/rooms", s.public+"/api/rooms"
+	expectReads(s.historyReads(adminAPI, room, ""), byEveryone)
+	expectReads(s.historyReads(publicAPI, room, visitorA), byAdmin)
+	expectReads(s.historyReads(publicAPI, room, visitorB))
+	expectReads(s.historyReads(publicAPI, room, ""))
+
+	s.markRead(b, make([]int64, maxReadMarks+1)...)
+	if got := s.expect(b, "error"); got.Error != errReadMarks.Error() {
+		t.Errorf("oversized read: %+v", got)
+	}
+
+	markRead(b, reply.ID)
+	s.stop()
+	restarted := startServer(t, dbPath)
+	_, after := restarted.visit(room, visitorA, 0)
+	expectReads(after.Reads, MessageReads{reply.ID, []int{0, 2}})
+}
+
+func TestReadsOutliveDatabaseErrors(t *testing.T) {
+	s := newServer(t)
+	room := s.createRoom(true)
+	storedRoom, err := s.app.store.Room(room.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	visitor, _ := s.visit(room, visitorA, 0)
+	admin, _ := s.enterAsAdmin(room)
+	s.say(admin, "通知")
+	notice := s.expect(admin, "message").Message
+	s.expect(admin, "ack")
+	s.expect(visitor, "message")
+
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := s.app.store.db.Exec("ALTER TABLE " + from + " RENAME TO " + to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename("message_reads", "unavailable")
+	s.markRead(visitor, notice.ID)
+	s.expect(visitor, "ack")
+	s.app.hub.flushReads()
+
+	s.app.hub.mu.Lock()
+	for id := range int64(maxPendingReads) {
+		s.app.hub.reads[ReadMark{MessageID: -id}] = struct{}{}
+	}
+	s.app.hub.mu.Unlock()
+	s.markRead(visitor, notice.ID)
+	if got := s.expect(visitor, "error"); got.Error != errTooFast.Error() {
+		t.Errorf("unsaved reads are not limited: %+v", got)
+	}
+
+	// The cap has already been checked; do not make recovery process thousands
+	// of intentionally invalid marks.
+	s.app.hub.mu.Lock()
+	clear(s.app.hub.reads)
+	s.app.hub.reads[ReadMark{RoomID: storedRoom.ID, MessageID: notice.ID, Reader: 1}] = struct{}{}
+	s.app.hub.mu.Unlock()
+	rename("unavailable", "message_reads")
+	s.app.hub.flushReads()
+	if got := s.expect(admin, "reads").Reads; !reflect.DeepEqual(got, []MessageReads{{notice.ID, []int{1}}}) {
+		t.Errorf("reads after the database recovered: %+v", got)
+	}
+}
+
+func TestArchiveRoom(t *testing.T) {
+	s := newServer(t)
+	room := s.createRoom(true)
+	visitor, _ := s.visit(room, visitorA, 0)
+	admin, _ := s.enterAsAdmin(room)
+
+	s.say(visitor, "归档前")
+	before := s.expect(visitor, "message").Message
+	s.expect(visitor, "ack")
+	s.expect(admin, "message")
+
+	setArchived := func(archived bool) Room {
+		t.Helper()
+		var updated Room
+		status := s.call("POST", s.admin+"/api/admin/rooms/"+room.Token+"/archive",
+			map[string]bool{"archived": archived}, &updated)
+		if status != http.StatusOK || updated.Archived != archived {
+			t.Fatalf("archive=%v: status %d room %+v", archived, status, updated)
+		}
+		return updated
+	}
+	if archived := setArchived(true); archived.Token != room.Token || !archived.Archived {
+		t.Fatalf("archived room: %+v", archived)
+	}
+	if got := s.expect(visitor, "room").Room; !got.Archived {
+		t.Fatalf("visitor did not receive archive state: %+v", got)
+	}
+	if got := s.expect(admin, "room").Room; !got.Archived {
+		t.Fatalf("admin did not receive archive state: %+v", got)
+	}
+	if status := s.call("POST", s.public+"/api/rooms/"+room.Token+"/archive",
+		map[string]bool{"archived": false}, nil); status != http.StatusNotFound {
+		t.Errorf("public archive route: status %d", status)
+	}
+
+	s.say(visitor, "访客归档后发言")
+	if got := s.expect(visitor, "error"); got.Error != errArchived.Error() {
+		t.Errorf("visitor send in archived room: %+v", got)
+	}
+	s.say(admin, "管理员归档后发言")
+	if got := s.expect(admin, "error"); got.Error != errArchived.Error() {
+		t.Errorf("admin send in archived room: %+v", got)
+	}
+	if status, _ := s.upload(s.public+"/api/rooms", room.Token, "visitor.png", []byte("x"), true); status != http.StatusForbidden {
+		t.Errorf("visitor upload in archived room: status %d", status)
+	}
+	if status, _ := s.upload(s.admin+"/api/admin/rooms", room.Token, "admin.png", []byte("x"), true); status != http.StatusForbidden {
+		t.Errorf("admin upload in archived room: status %d", status)
+	}
+
+	var current Room
+	if status := s.call("GET", s.public+"/api/rooms/"+room.Token, nil, &current); status != http.StatusOK || !current.Archived {
+		t.Fatalf("visitor reads archived room: status %d room %+v", status, current)
+	}
+	if status := s.call("GET", s.public+"/api/rooms/"+room.Token+"/messages", nil, nil); status != http.StatusOK {
+		t.Errorf("visitor history in archived room: status %d", status)
+	}
+	late, welcome := s.visit(room, visitorB, 0)
+	if !welcome.Room.Archived {
+		t.Fatalf("new visitor welcome is not archived: %+v", welcome.Room)
+	}
+	s.markRead(late, before.ID)
+	s.expect(late, "ack")
+	s.app.hub.flushReads()
+	s.expect(visitor, "reads")
+
+	setArchived(false)
+	s.expect(visitor, "room")
+	s.expect(admin, "room")
+	s.expect(late, "room")
+
+	s.say(admin, "恢复后管理员发言")
+	s.expect(admin, "message")
+	s.expect(admin, "ack")
+	s.expect(visitor, "message")
+	s.expect(late, "message")
+	s.say(visitor, "恢复后访客发言")
+	s.expect(visitor, "message")
+	s.expect(visitor, "ack")
+	s.expect(admin, "message")
+	s.expect(late, "message")
+}
+
+// Another process, such as a sqlite3 shell, may briefly hold the write lock.
+func TestWritesWaitForDatabaseLock(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "chat.db")
+	s := startServer(t, dbPath)
+	room, err := s.app.store.Room(s.createRoom(true).Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := sql.Open("sqlite", dbPath+"?_txlock=immediate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	whileLocked := func(write func() error) {
+		t.Helper()
+		lock, err := other.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		released := make(chan struct{})
+		time.AfterFunc(200*time.Millisecond, func() {
+			lock.Rollback()
+			close(released)
+		})
+		if err := write(); err != nil {
+			t.Errorf("write during a short lock: %v", err)
+		}
+		<-released
+	}
+
+	var message Message
+	whileLocked(func() (err error) {
+		message, err = s.app.store.AddMessage(room.ID, 0, "通知", nil)
+		return err
+	})
+	whileLocked(func() error {
+		_, err := s.app.store.MarkRead([]ReadMark{{RoomID: room.ID, MessageID: message.ID, Reader: 1}})
+		return err
+	})
+}
+
+func TestMessagesOlderThanReadReceipts(t *testing.T) {
+	for name, extraColumn := range map[string]string{
+		"text only":        "",
+		"with attachments": "attachment_id INTEGER NOT NULL DEFAULT 0,",
+	} {
+		t.Run(name, func(t *testing.T) { testUpgrade(t, extraColumn) })
+	}
+}
+
+// testUpgrade opens a database from before reads were recorded. extraColumn is
+// what its messages table had beyond the first version.
+func testUpgrade(t *testing.T, extraColumn string) {
+	dbPath := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+		CREATE TABLE rooms (id INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+			allow_visitor_post INTEGER NOT NULL, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL);
+		CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, room_id INTEGER NOT NULL REFERENCES rooms(id),
+			visitor_no INTEGER NOT NULL, body TEXT NOT NULL, ` + extraColumn + ` created_at INTEGER NOT NULL);
+		INSERT INTO rooms VALUES (1, 'old-room', '旧房间', 1, 0, 1);
+		INSERT INTO messages (id, room_id, visitor_no, body, created_at) VALUES (1, 1, 0, '旧消息', 1);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	room := Room{Token: "old-room"}
+	for _, audiences := range [][]int{{-1}, {-1, 1}} {
+		s := startServer(t, dbPath)
+		visitor, welcome := s.visit(room, visitorA, 0)
+		if len(welcome.Messages) != len(audiences) {
+			t.Fatalf("messages after upgrade: %+v", welcome.Messages)
+		}
+		for index, audience := range audiences {
+			if welcome.Messages[index].Audience != audience {
+				t.Errorf("message %d: audience %d, want %d", index, welcome.Messages[index].Audience, audience)
+			}
+		}
+		s.markRead(visitor, welcome.Messages[0].ID)
+		s.expect(visitor, "ack")
+		s.app.hub.flushReads()
+		if _, admin := s.enterAsAdmin(room); len(admin.Reads) != 0 {
+			t.Errorf("read recorded for an old message: %+v", admin.Reads)
+		}
+		s.say(visitor, "新消息")
+		s.expect(visitor, "message")
+		s.stop()
+	}
+}
+
+func TestReadersOfLongHistory(t *testing.T) {
+	s := newServer(t)
+	room := s.createRoom(true)
+	stored, err := s.app.store.Room(room.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var marks []ReadMark
+	for index := range pageSize + 10 {
+		message, err := s.app.store.AddMessage(stored.ID, 0, fmt.Sprint(index), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		marks = append(marks, ReadMark{RoomID: stored.ID, MessageID: message.ID, Reader: 1})
+	}
+	if added, err := s.app.store.MarkRead(marks); err != nil || len(added) != len(marks) || added[0].Sender != 0 {
+		t.Fatalf("mark %d messages: %d added, %v", len(marks), len(added), err)
+	}
+	_, welcome := s.enterAsAdmin(room)
+	if len(welcome.Reads) != pageSize || welcome.Reads[0].ID != welcome.Messages[0].ID {
+		t.Errorf("reads cover %d messages, want the page of %d", len(welcome.Reads), pageSize)
+	}
+	var page struct {
+		Messages []Message      `json:"messages"`
+		Reads    []MessageReads `json:"reads"`
+	}
+	s.call("GET", fmt.Sprintf("%s/api/admin/rooms/%s/messages?before=%d", s.admin, room.Token, welcome.Messages[0].ID), nil, &page)
+	if len(page.Messages) != 10 || len(page.Reads) != 10 || page.Reads[0].ID != page.Messages[0].ID {
+		t.Errorf("older page: %d messages, reads cover %d", len(page.Messages), len(page.Reads))
 	}
 }
 

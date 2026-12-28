@@ -8,6 +8,7 @@
   --warn-bg: #fff4e5;
   --warn: #9a5b00;
   --danger: #c62828;
+  --read: #2ba471;
   color-scheme: light;
 }
 
@@ -57,6 +58,8 @@ button:disabled { opacity: .5; cursor: default; }
 .tag { padding: 1px 8px; border-radius: 999px; background: var(--bg); color: var(--muted); font-size: 12px; white-space: nowrap; }
 .tag.warn { background: var(--warn-bg); color: var(--warn); }
 .bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.filter { flex-direction: row; align-items: center; gap: 8px; margin: 0; color: var(--muted); font-size: 13px; }
+.filter select { padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font-size: 14px; }
 
 .admin main { max-width: 640px; margin: 0 auto; padding: 16px; }
 .card { margin: 0 0 12px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
@@ -67,6 +70,7 @@ label.check { flex-direction: row; align-items: center; gap: 8px; }
 #dashboard > .bar { margin-bottom: 12px; }
 #rooms { margin: 0; padding: 0; list-style: none; }
 .room-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.times { display: flex; flex-wrap: wrap; gap: 2px 16px; margin-top: 6px; }
 .row { display: flex; gap: 8px; margin-top: 10px; }
 .row .link { flex: 1; color: var(--muted); font-size: 14px; }
 .edit { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
@@ -94,7 +98,26 @@ label.check { flex-direction: row; align-items: center; gap: 8px; }
 }
 .from-admin .bubble { border-color: #f3d08a; background: var(--warn-bg); }
 .mine .bubble { border-color: var(--accent); background: var(--accent); color: #fff; }
+.sent { display: flex; align-items: flex-end; max-width: 100%; }
+.sent .bubble { min-width: 0; }
+.receipt { display: grid; flex: none; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; background: none; }
+.receipt svg { display: block; }
+.receipt-ring { stroke: #b8bfc9; }
+.receipt-read, .receipt-tick { stroke: var(--read); }
+.receipt:not(.all-read) .receipt-tick { display: none; }
+#readers { width: min(400px, calc(100vw - 32px)); padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: inherit; }
+#readers::backdrop { background: rgb(15 23 42 / 40%); }
+.readers-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.readers-head h2 { margin: 0; }
+.readers-head button { padding: 0 10px; border-color: transparent; font-size: 20px; }
+.readers-lists { display: grid; grid-template-columns: 1fr 1fr; }
+.readers-lists section { padding: 12px 16px; }
+.readers-lists section + section { border-left: 1px solid var(--line); }
+.readers-lists h3 { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
+.readers-lists ul { max-height: 40vh; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.readers-lists ul:empty::after { color: var(--muted); content: "暂无"; }
 #notice { margin: 0; padding: 8px 16px; background: #fdecec; color: var(--danger); text-align: center; }
+.readonly-banner { margin: 0; padding: 8px 16px; border-top: 1px solid var(--line); background: var(--warn-bg); color: var(--warn); text-align: center; font-size: 13px; }
 #composer { display: flex; align-items: flex-end; gap: 8px; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--card); }
 .composer-field { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 #input { display: block; width: 100%; min-height: 42px; line-height: 1.5; max-height: 30vh; resize: none; }
@@ -117,6 +140,7 @@ label.check { flex-direction: row; align-items: center; gap: 8px; }
 .image-gallery a { min-width: 0; }
 .bubble > a { color: inherit; }
 .file-download { display: flex; align-items: center; gap: 10px; min-width: 230px; max-width: 340px; padding: 2px 0; text-decoration: none; }
+@media (max-width: 380px) { .file-download { min-width: 0; } }
 .file-info { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .file-download .file-name { overflow-wrap: anywhere; }
 .file-size { opacity: .75; font-size: 12px; }

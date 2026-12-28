@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS rooms (
 	name               TEXT    NOT NULL,
 	allow_visitor_post INTEGER NOT NULL,
 	expires_at         INTEGER NOT NULL,
+	archived           INTEGER NOT NULL DEFAULT 0,
 	created_at         INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS visitors (
@@ -39,6 +40,7 @@ CREATE TABLE IF NOT EXISTS messages (
 	visitor_no INTEGER NOT NULL,
 	body       TEXT    NOT NULL,
 	attachment_id INTEGER NOT NULL DEFAULT 0,
+	audience   INTEGER NOT NULL DEFAULT -1,
 	created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_by_room ON messages (room_id, id);
@@ -58,6 +60,11 @@ CREATE TABLE IF NOT EXISTS message_attachments (
 	position      INTEGER NOT NULL,
 	PRIMARY KEY (message_id, position)
 );
+CREATE TABLE IF NOT EXISTS message_reads (
+	message_id INTEGER NOT NULL REFERENCES messages(id),
+	visitor_no INTEGER NOT NULL,
+	PRIMARY KEY (message_id, visitor_no)
+) WITHOUT ROWID;
 `
 
 type Room struct {
@@ -66,6 +73,7 @@ type Room struct {
 	Name             string `json:"name"`
 	AllowVisitorPost bool   `json:"allow_visitor_post"`
 	ExpiresAt        int64  `json:"expires_at"`
+	Archived         bool   `json:"archived"`
 	CreatedAt        int64  `json:"created_at"`
 }
 
@@ -73,11 +81,15 @@ func (r Room) Expired() bool {
 	return r.ExpiresAt != 0 && time.Now().UnixMilli() >= r.ExpiresAt
 }
 
+// Message is one chat message. Audience is how many visitors the room had when
+// it was sent; they and the admin are expected to read it. It is -1 for messages
+// sent before reads were recorded.
 type Message struct {
 	ID          int64        `json:"id"`
 	VisitorNo   int          `json:"visitor_no"`
 	Body        string       `json:"body"`
 	CreatedAt   int64        `json:"created_at"`
+	Audience    int          `json:"audience"`
 	Attachments []Attachment `json:"attachments,omitempty"`
 }
 
@@ -86,6 +98,21 @@ type Attachment struct {
 	Name string `json:"name"`
 	MIME string `json:"mime"`
 	Size int64  `json:"size"`
+}
+
+// ReadMark says that Reader has seen a message by Sender. Both are visitor
+// numbers, 0 being the admin.
+type ReadMark struct {
+	RoomID    int64
+	MessageID int64
+	Reader    int
+	Sender    int
+}
+
+// MessageReads lists the visitor numbers of those who have seen a message.
+type MessageReads struct {
+	ID      int64 `json:"id"`
+	Readers []int `json:"readers"`
 }
 
 type Store struct {
@@ -97,7 +124,9 @@ func OpenStore(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)")
+	// busy_timeout does not apply to a transaction that reads before it writes,
+	// so transactions take the write lock at the start.
+	db, err := sql.Open("sqlite", path+"?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)")
 	if err != nil {
 		return nil, err
 	}
@@ -125,39 +154,45 @@ func OpenStore(path string) (*Store, error) {
 	}, nil
 }
 
+// migrate adds the columns that databases from earlier versions lack.
 func migrate(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(messages)`)
-	if err != nil {
+	var archivedExists bool
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info('rooms') WHERE name = 'archived')`).Scan(&archivedExists); err != nil {
 		return err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var cid, notNull, primaryKey int
-		var name, columnType string
-		var defaultValue any
-		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+	if !archivedExists {
+		if _, err := db.Exec(`ALTER TABLE rooms ADD COLUMN archived INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return err
 		}
-		if name == "attachment_id" {
-			return rows.Err()
+	}
+	for _, column := range []struct{ name, definition string }{
+		{"attachment_id", "INTEGER NOT NULL DEFAULT 0"},
+		{"audience", "INTEGER NOT NULL DEFAULT -1"},
+	} {
+		var exists bool
+		err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info('messages') WHERE name = ?)`, column.name).Scan(&exists)
+		if err != nil {
+			return err
+		}
+		if exists {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE messages ADD COLUMN ` + column.name + ` ` + column.definition); err != nil {
+			return err
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	_, err = db.Exec(`ALTER TABLE messages ADD COLUMN attachment_id INTEGER NOT NULL DEFAULT 0`)
-	return err
+	return nil
 }
 
 func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-const selectRooms = `SELECT id, token, name, allow_visitor_post, expires_at, created_at FROM rooms`
+const selectRooms = `SELECT id, token, name, allow_visitor_post, expires_at, archived, created_at FROM rooms`
 
 func scanRoom(row interface{ Scan(...any) error }) (Room, error) {
 	var room Room
-	err := row.Scan(&room.ID, &room.Token, &room.Name, &room.AllowVisitorPost, &room.ExpiresAt, &room.CreatedAt)
+	err := row.Scan(&room.ID, &room.Token, &room.Name, &room.AllowVisitorPost, &room.ExpiresAt, &room.Archived, &room.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = errNotFound
 	}
@@ -203,6 +238,21 @@ func (s *Store) UpdateRoom(token, name string, allowVisitorPost bool, expiresAt 
 	return s.Room(token)
 }
 
+func (s *Store) SetRoomArchived(token string, archived bool) (Room, error) {
+	result, err := s.db.Exec(`UPDATE rooms SET archived = ? WHERE token = ?`, archived, token)
+	if err != nil {
+		return Room{}, err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return Room{}, err
+	}
+	if count == 0 {
+		return Room{}, errNotFound
+	}
+	return s.Room(token)
+}
+
 func (s *Store) VisitorNo(roomID int64, visitorID string) (int, error) {
 	_, err := s.db.Exec(`
 		INSERT INTO visitors (room_id, visitor_id, number, created_at)
@@ -212,8 +262,15 @@ func (s *Store) VisitorNo(roomID int64, visitorID string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	return s.FindVisitor(roomID, visitorID)
+}
+
+func (s *Store) FindVisitor(roomID int64, visitorID string) (int, error) {
 	var number int
-	err = s.db.QueryRow(`SELECT number FROM visitors WHERE room_id = ? AND visitor_id = ?`, roomID, visitorID).Scan(&number)
+	err := s.db.QueryRow(`SELECT number FROM visitors WHERE room_id = ? AND visitor_id = ?`, roomID, visitorID).Scan(&number)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = errNotFound
+	}
 	return number, err
 }
 
@@ -260,13 +317,18 @@ func (s *Store) AddMessages(roomID int64, visitorNo int, body string, attachment
 			return nil, errAttachmentUsed
 		}
 	}
+	var audience int
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(number), 0) FROM visitors WHERE room_id = ?`, roomID).Scan(&audience); err != nil {
+		return nil, err
+	}
 	for index := range messages {
 		var firstID int64
 		if len(messages[index].Attachments) == 1 {
 			firstID = messages[index].Attachments[0].ID
 		}
-		result, err := tx.Exec(`INSERT INTO messages (room_id, visitor_no, body, attachment_id, created_at) VALUES (?, ?, ?, ?, ?)`,
-			roomID, visitorNo, messages[index].Body, firstID, createdAt)
+		messages[index].Audience = audience
+		result, err := tx.Exec(`INSERT INTO messages (room_id, visitor_no, body, attachment_id, audience, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			roomID, visitorNo, messages[index].Body, firstID, audience, createdAt)
 		if err != nil {
 			return nil, err
 		}
@@ -285,6 +347,71 @@ func (s *Store) AddMessages(roomID int64, visitorNo int, body string, attachment
 		return nil, err
 	}
 	return messages, nil
+}
+
+// MarkRead saves marks in one transaction and returns the new ones with their
+// Sender filled in. It skips repeats, the reader's own messages, and messages
+// that are not in the room or predate read recording.
+func (s *Store) MarkRead(marks []ReadMark) ([]ReadMark, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var added []ReadMark
+	for _, mark := range marks {
+		err := tx.QueryRow(`SELECT visitor_no FROM messages WHERE id = ? AND room_id = ? AND visitor_no <> ? AND audience >= 0`,
+			mark.MessageID, mark.RoomID, mark.Reader).Scan(&mark.Sender)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		result, err := tx.Exec(`INSERT OR IGNORE INTO message_reads (message_id, visitor_no) VALUES (?, ?)`, mark.MessageID, mark.Reader)
+		if err != nil {
+			return nil, err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if count > 0 {
+			added = append(added, mark)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return added, nil
+}
+
+// Reads returns who has seen the sender's messages with ids from first to last.
+// Only the newest maxReadSync messages of that range are looked at.
+func (s *Store) Reads(roomID int64, sender int, first, last int64) ([]MessageReads, error) {
+	rows, err := s.db.Query(`SELECT message_reads.message_id, message_reads.visitor_no
+		FROM (SELECT id, visitor_no FROM messages WHERE room_id = ? AND id BETWEEN ? AND ? ORDER BY id DESC LIMIT ?) AS shown
+		JOIN message_reads ON message_reads.message_id = shown.id
+		WHERE shown.visitor_no = ?
+		ORDER BY message_reads.message_id, message_reads.visitor_no`, roomID, first, last, maxReadSync, sender)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	reads := []MessageReads{}
+	for rows.Next() {
+		var messageID int64
+		var reader int
+		if err := rows.Scan(&messageID, &reader); err != nil {
+			return nil, err
+		}
+		if len(reads) == 0 || reads[len(reads)-1].ID != messageID {
+			reads = append(reads, MessageReads{ID: messageID})
+		}
+		current := &reads[len(reads)-1]
+		current.Readers = append(current.Readers, reader)
+	}
+	return reads, rows.Err()
 }
 
 func (s *Store) ensureAttachmentsDir() (string, error) {
@@ -393,7 +520,7 @@ func (s *Store) PruneOrphanAttachments(olderThan time.Time) error {
 	return nil
 }
 
-const selectMessages = `SELECT id, visitor_no, body, created_at FROM messages`
+const selectMessages = `SELECT id, visitor_no, body, created_at, audience FROM messages`
 
 // History returns up to limit messages older than before (0 means the newest),
 // oldest first, and reports whether even older ones exist.
@@ -427,7 +554,7 @@ func (s *Store) queryMessages(query string, args ...any) ([]Message, error) {
 	messages := []Message{}
 	for rows.Next() {
 		var message Message
-		if err := rows.Scan(&message.ID, &message.VisitorNo, &message.Body, &message.CreatedAt); err != nil {
+		if err := rows.Scan(&message.ID, &message.VisitorNo, &message.Body, &message.CreatedAt, &message.Audience); err != nil {
 			return nil, err
 		}
 		messages = append(messages, message)
