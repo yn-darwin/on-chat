@@ -164,7 +164,7 @@ func (a *App) visitorSocket(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ip := ipKey(clientIP(r))
+	ip := ipKey(clientIP(r, a.trustedProxies))
 	if !a.hub.limits.connect(ip) {
 		writeError(w, http.StatusTooManyRequests, "连接过于频繁，请稍后再试")
 		return

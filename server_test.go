@@ -359,23 +359,102 @@ func TestAdminSocket(t *testing.T) {
 	if response.StatusCode != 502 {
 		t.Errorf("admin without a server: status %d", response.StatusCode)
 	}
+
+	if got := resolveAdminSocket("", "/var/lib/onchat/onchat.db"); got != "/var/lib/onchat/admin.sock" {
+		t.Errorf("default admin socket = %q", got)
+	}
+	nested := filepath.Join(shortDir(t), "nested", "custom.sock")
+	if got := resolveAdminSocket(nested, "/var/lib/onchat/onchat.db"); got != nested {
+		t.Errorf("explicit admin socket = %q, want %q", got, nested)
+	}
+	nestedLn, err := listenAdminSocket(nested)
+	if err != nil {
+		t.Fatalf("listenAdminSocket nested dir: %v", err)
+	}
+	nestedLn.Close()
 }
 
 func TestPublicBase(t *testing.T) {
-	for _, test := range []struct{ publicURL, listen, want string }{
-		{"", "127.0.0.1:8080", "http://127.0.0.1:8080"},
-		{"", ":8080", "http://localhost:8080"},
-		{"", "0.0.0.0:8080", "http://localhost:8080"},
-		{"https://chat.example.com/", "127.0.0.1:8080", "https://chat.example.com"},
+	for _, test := range []struct {
+		publicURL, domain, publicIP, listen string
+		tlsEnabled                          bool
+		want                                string
+	}{
+		{"", "", "", "127.0.0.1:8080", false, "http://127.0.0.1:8080"},
+		{"", "", "", ":8080", false, "http://localhost:8080"},
+		{"", "", "", "0.0.0.0:8080", false, "http://localhost:8080"},
+		{"", "", "", ":80", false, "http://localhost"},
+		{"", "Chat.Example.COM.", "", ":443", true, "https://chat.example.com"},
+		{"", "chat.example.com", "", ":8443", true, "https://chat.example.com:8443"},
+		{"", "chat.example.com", "", ":80", false, "http://chat.example.com"},
+		{"", "", "203.0.113.5", ":8080", false, "http://203.0.113.5:8080"},
+		{"", "", "203.0.113.5", ":8443", true, "https://203.0.113.5:8443"},
+		{"", "", "203.0.113.5", ":443", true, "https://203.0.113.5"},
+		{"", "", "[2001:db8::1]", ":443", true, "https://[2001:db8::1]"},
+		{"https://chat.example.com/", "", "", "127.0.0.1:8080", false, "https://chat.example.com"},
+		{"", "", "", "127.0.0.1:8443", true, "https://127.0.0.1:8443"},
+		{"", "", "", ":443", true, "https://localhost"},
+		{"", "", "", "0.0.0.0:443", true, "https://localhost"},
+		{"", "", "", "[::1]:443", true, "https://[::1]"},
+		{"https://chat.example.com/", "", "", ":443", true, "https://chat.example.com"},
 	} {
-		if got, err := publicBase(test.publicURL, test.listen); err != nil || got != test.want {
-			t.Errorf("publicBase(%q, %q) = %q, %v", test.publicURL, test.listen, got, err)
+		if got, err := publicBase(test.publicURL, test.domain, test.publicIP, test.listen, test.tlsEnabled); err != nil || got != test.want {
+			t.Errorf("publicBase(%q, %q, %q, %q, %v) = %q, %v",
+				test.publicURL, test.domain, test.publicIP, test.listen, test.tlsEnabled, got, err)
 		}
 	}
-	for _, bad := range []string{"chat.example.com", "ftp://chat.example.com", "https://"} {
-		if got, err := publicBase(bad, "127.0.0.1:8080"); err == nil {
-			t.Errorf("publicBase accepted %q as %q", bad, got)
+	for _, test := range []struct {
+		publicURL, domain, publicIP string
+		tlsEnabled                  bool
+	}{
+		{"chat.example.com", "", "", false},
+		{"ftp://chat.example.com", "", "", false},
+		{"https://", "", "", false},
+		{"http://chat.example.com", "", "", true},
+		{"https://chat.example.com", "chat.example.com", "", true},
+		{"https://chat.example.com", "", "203.0.113.5", true},
+		{"", "chat.example.com", "203.0.113.5", true},
+		{"", "203.0.113.5", "", true},
+		{"", "https://chat.example.com", "", true},
+		{"", "chat.example.com:8443", "", true},
+		{"", "", "chat.example.com", true},
+		{"", "", "203.0.113.5:8443", true},
+	} {
+		if got, err := publicBase(test.publicURL, test.domain, test.publicIP, "127.0.0.1:8080", test.tlsEnabled); err == nil {
+			t.Errorf("publicBase(%q, %q, %q, tls=%v) accepted as %q",
+				test.publicURL, test.domain, test.publicIP, test.tlsEnabled, got)
 		}
+	}
+}
+
+func TestTrustedProxies(t *testing.T) {
+	trusted, err := parseTrustedProxies("172.17.0.0/16, 10.0.0.5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseTrustedProxies("not-an-ip"); err == nil {
+		t.Fatal("accepted invalid trusted proxy")
+	}
+
+	req := func(remote, xff string) *http.Request {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = remote
+		if xff != "" {
+			r.Header.Set("X-Forwarded-For", xff)
+		}
+		return r
+	}
+	if got := clientIP(req("127.0.0.1:1234", "198.51.100.7"), nil); got != "198.51.100.7" {
+		t.Errorf("loopback proxy: got %q", got)
+	}
+	if got := clientIP(req("172.17.0.2:1234", "198.51.100.8"), trusted); got != "198.51.100.8" {
+		t.Errorf("trusted CIDR proxy: got %q", got)
+	}
+	if got := clientIP(req("10.0.0.5:1234", "198.51.100.9"), trusted); got != "198.51.100.9" {
+		t.Errorf("trusted IP proxy: got %q", got)
+	}
+	if got := clientIP(req("203.0.113.99:1234", "198.51.100.10"), trusted); got != "203.0.113.99" {
+		t.Errorf("untrusted peer spoofed XFF: got %q", got)
 	}
 }
 
@@ -647,6 +726,55 @@ func TestExpiredRoomRejectsUpload(t *testing.T) {
 	status, _ := s.upload(s.public+"/api/rooms", room.Token, "x.png", []byte("x"), true)
 	if status != 410 {
 		t.Errorf("upload to expired room: status %d", status)
+	}
+}
+
+func TestLargeAttachmentUploadAndPrune(t *testing.T) {
+	s := newServer(t)
+	room := s.createRoom(true)
+	payload := bytes.Repeat([]byte("a"), 21<<20) // 21 MB, above old 20 MB cap
+	status, attachment := s.upload(s.public+"/api/rooms", room.Token, "big.bin", payload, true)
+	if status != http.StatusCreated || attachment.Size != int64(len(payload)) {
+		t.Fatalf("large upload: status %d %+v", status, attachment)
+	}
+
+	req, err := http.NewRequest("GET", fmt.Sprintf("%s/api/rooms/%s/attachments/%d", s.public, room.Token, attachment.ID), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Range", "bytes=0-15")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != http.StatusPartialContent || string(part) != "aaaaaaaaaaaaaaaa" {
+		t.Fatalf("range download: status %d len %d err %v", resp.StatusCode, len(part), err)
+	}
+
+	storedPath := s.app.store.attachmentPath(attachment.ID)
+	if _, err := os.Stat(storedPath); err != nil {
+		t.Fatalf("attachment file missing on disk: %v", err)
+	}
+	if err := s.app.store.PruneOrphanAttachments(time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(storedPath); !os.IsNotExist(err) {
+		t.Errorf("orphan attachment file was not pruned: %v", err)
+	}
+}
+
+func TestOptionalMaxUploadBytes(t *testing.T) {
+	s := newServer(t)
+	s.app.maxUploadBytes = 1024
+	room := s.createRoom(true)
+
+	if status, _ := s.upload(s.public+"/api/rooms", room.Token, "ok.bin", bytes.Repeat([]byte("a"), 1024), true); status != http.StatusCreated {
+		t.Fatalf("upload at exact limit: status %d", status)
+	}
+	if status, _ := s.upload(s.public+"/api/rooms", room.Token, "too-big.bin", bytes.Repeat([]byte("b"), 1025), true); status != http.StatusRequestEntityTooLarge {
+		t.Fatalf("upload over limit: status %d, want 413", status)
 	}
 }
 

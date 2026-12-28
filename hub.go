@@ -25,9 +25,10 @@ const (
 	visitorRate    = 1.0
 	helloTimeout   = 10 * time.Second
 	writeTimeout   = 10 * time.Second
-	pongTimeout    = 60 * time.Second
-	pingInterval   = 25 * time.Second
-	closeGrace     = 2 * time.Second
+	pongTimeout      = 60 * time.Second
+	pingInterval     = 25 * time.Second
+	closeGrace       = 2 * time.Second
+	defaultOrphanTTL = 24 * time.Hour
 )
 
 // Browsers hide protocol pings from scripts, so clients also get one they can
@@ -55,8 +56,9 @@ var visitorIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 // across "write to SQLite, then broadcast", so every client sees messages in id
 // order and a joining client gets neither gaps nor duplicates.
 type Hub struct {
-	store  *Store
-	limits *ipLimiter
+	store     *Store
+	limits    *ipLimiter
+	orphanTTL time.Duration
 
 	mu     sync.Mutex
 	rooms  map[int64]*liveRoom
@@ -79,7 +81,12 @@ type client struct {
 }
 
 func NewHub(store *Store) *Hub {
-	return &Hub{store: store, limits: newIPLimiter(), rooms: map[int64]*liveRoom{}}
+	return &Hub{
+		store:     store,
+		limits:    newIPLimiter(),
+		orphanTTL: defaultOrphanTTL,
+		rooms:     map[int64]*liveRoom{},
+	}
 }
 
 // Serve runs one connection until it closes. ip is a visitor's rate limit key.
@@ -286,6 +293,11 @@ func (h *Hub) UpdateRoom(token, name string, allowVisitorPost bool, expiresAt in
 func (h *Hub) Run(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	orphanTTL := h.orphanTTL
+	if orphanTTL <= 0 {
+		orphanTTL = defaultOrphanTTL
+	}
+	pruneInterval := min(time.Hour, orphanTTL)
 	lastPrune := time.Now()
 	for {
 		select {
@@ -294,8 +306,8 @@ func (h *Hub) Run(ctx context.Context) {
 		case <-ticker.C:
 			h.expireRooms()
 			h.limits.prune()
-			if time.Since(lastPrune) >= time.Hour {
-				if err := h.store.PruneOrphanAttachments(time.Now().Add(-24 * time.Hour)); err != nil {
+			if time.Since(lastPrune) >= pruneInterval {
+				if err := h.store.PruneOrphanAttachments(time.Now().Add(-orphanTTL)); err != nil {
 					log.Printf("prune attachments: %v", err)
 				}
 				lastPrune = time.Now()

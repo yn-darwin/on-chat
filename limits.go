@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -130,11 +131,51 @@ func ipKey(ip string) string {
 	return addr.String()
 }
 
-// fromProxy reports whether the peer is on this host, i.e. Caddy, whose
-// X-Forwarded-For can be believed.
-func fromProxy(r *http.Request) bool {
-	ip := net.ParseIP(remoteHost(r))
-	return ip != nil && ip.IsLoopback()
+func parseTrustedProxies(spec string) ([]netip.Prefix, error) {
+	if strings.TrimSpace(spec) == "" {
+		return nil, nil
+	}
+	var prefixes []netip.Prefix
+	for _, raw := range strings.Split(spec, ",") {
+		entry := strings.TrimSpace(raw)
+		if entry == "" {
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			prefix, err := netip.ParsePrefix(entry)
+			if err != nil {
+				return nil, fmt.Errorf("trusted-proxies 网段无效 %q: %w", entry, err)
+			}
+			prefixes = append(prefixes, prefix.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(entry)
+		if err != nil {
+			return nil, fmt.Errorf("trusted-proxies 地址无效 %q: %w", entry, err)
+		}
+		addr = addr.Unmap()
+		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return prefixes, nil
+}
+
+// fromProxy reports whether the peer is loopback or in the configured trusted
+// proxy list, so its X-Forwarded-For header can be believed.
+func fromProxy(r *http.Request, trusted []netip.Prefix) bool {
+	addr, err := netip.ParseAddr(remoteHost(r))
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	if addr.IsLoopback() {
+		return true
+	}
+	for _, prefix := range trusted {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 func remoteHost(r *http.Request) string {
@@ -145,8 +186,8 @@ func remoteHost(r *http.Request) string {
 	return host
 }
 
-func clientIP(r *http.Request) string {
-	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" && fromProxy(r) {
+func clientIP(r *http.Request, trusted []netip.Prefix) string {
+	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" && fromProxy(r, trusted) {
 		hops := strings.Split(forwarded, ",")
 		return strings.TrimSpace(hops[len(hops)-1])
 	}

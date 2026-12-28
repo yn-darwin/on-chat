@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -88,7 +89,8 @@ type Attachment struct {
 }
 
 type Store struct {
-	db *sql.DB
+	db             *sql.DB
+	attachmentsDir string
 }
 
 func OpenStore(path string) (*Store, error) {
@@ -117,7 +119,10 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	return &Store{
+		db:             db,
+		attachmentsDir: filepath.Join(filepath.Dir(path), "attachments"),
+	}, nil
 }
 
 func migrate(db *sql.DB) error {
@@ -282,6 +287,17 @@ func (s *Store) AddMessages(roomID int64, visitorNo int, body string, attachment
 	return messages, nil
 }
 
+func (s *Store) ensureAttachmentsDir() (string, error) {
+	if err := os.MkdirAll(s.attachmentsDir, 0o700); err != nil {
+		return "", err
+	}
+	return s.attachmentsDir, nil
+}
+
+func (s *Store) attachmentPath(id int64) string {
+	return filepath.Join(s.attachmentsDir, strconv.FormatInt(id, 10))
+}
+
 func (s *Store) CreateAttachment(roomID int64, name, mime string, data []byte) (Attachment, error) {
 	attachment := Attachment{Name: name, MIME: mime, Size: int64(len(data))}
 	result, err := s.db.Exec(`INSERT INTO attachments (room_id, name, mime, size, data, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -291,6 +307,24 @@ func (s *Store) CreateAttachment(roomID int64, name, mime string, data []byte) (
 	}
 	attachment.ID, err = result.LastInsertId()
 	return attachment, err
+}
+
+func (s *Store) CreateAttachmentFile(roomID int64, name, mime string, size int64, tempPath string) (Attachment, error) {
+	attachment := Attachment{Name: name, MIME: mime, Size: size}
+	result, err := s.db.Exec(`INSERT INTO attachments (room_id, name, mime, size, data, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		roomID, name, mime, size, []byte{}, time.Now().UnixMilli())
+	if err != nil {
+		return Attachment{}, err
+	}
+	attachment.ID, err = result.LastInsertId()
+	if err != nil {
+		return Attachment{}, err
+	}
+	if err := os.Rename(tempPath, s.attachmentPath(attachment.ID)); err != nil {
+		_, _ = s.db.Exec(`DELETE FROM attachments WHERE id = ?`, attachment.ID)
+		return Attachment{}, err
+	}
+	return attachment, nil
 }
 
 func scanAttachment(row interface{ Scan(...any) error }) (Attachment, error) {
@@ -306,21 +340,57 @@ func (s *Store) Attachment(roomID, id int64) (Attachment, error) {
 	return scanAttachment(s.db.QueryRow(`SELECT id, name, mime, size FROM attachments WHERE id = ? AND room_id = ?`, id, roomID))
 }
 
-func (s *Store) AttachmentData(roomID, id int64) (Attachment, []byte, error) {
+func (s *Store) OpenAttachment(roomID, id int64) (Attachment, *os.File, []byte, error) {
 	attachment, err := s.Attachment(roomID, id)
 	if err != nil {
-		return Attachment{}, nil, err
+		return Attachment{}, nil, nil, err
 	}
+	file, err := os.Open(s.attachmentPath(id))
+	if err == nil {
+		return attachment, file, nil, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return Attachment{}, nil, nil, err
+	}
+	// Fall back to legacy attachments stored inline in SQLite.
 	var data []byte
 	err = s.db.QueryRow(`SELECT data FROM attachments WHERE id = ? AND room_id = ?`, id, roomID).Scan(&data)
-	return attachment, data, err
+	return attachment, nil, data, err
 }
 
 func (s *Store) PruneOrphanAttachments(olderThan time.Time) error {
-	_, err := s.db.Exec(`DELETE FROM attachments WHERE created_at < ? AND NOT EXISTS (
+	rows, err := s.db.Query(`SELECT id FROM attachments WHERE created_at < ? AND NOT EXISTS (
 		SELECT 1 FROM message_attachments WHERE message_attachments.attachment_id = attachments.id
 	)`, olderThan.UnixMilli())
-	return err
+	if err != nil {
+		return err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	if len(ids) == 0 {
+		return nil
+	}
+	if _, err := s.db.Exec(`DELETE FROM attachments WHERE created_at < ? AND NOT EXISTS (
+		SELECT 1 FROM message_attachments WHERE message_attachments.attachment_id = attachments.id
+	)`, olderThan.UnixMilli()); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		_ = os.Remove(s.attachmentPath(id))
+	}
+	return nil
 }
 
 const selectMessages = `SELECT id, visitor_no, body, created_at FROM messages`

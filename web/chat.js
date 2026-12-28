@@ -15,7 +15,6 @@ const fileItems = $('file-items');
 const adminMode = location.pathname.startsWith('/admin/');
 const token = location.pathname.split('/').pop();
 const api = `${adminMode ? '/api/admin/rooms' : '/api/rooms'}/${token}`;
-const maxFileBytes = 20 * 1024 * 1024;
 const maxAttachments = 10;
 const visitorId = adminMode ? '' : loadVisitorId();
 const seen = new Set();
@@ -65,7 +64,8 @@ function formatTime(ms) {
 function formatFileSize(bytes) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
 function fileType(file) {
@@ -485,12 +485,6 @@ function selectFiles(files) {
   if (selectedFiles.length + incoming.length > maxAttachments) {
     showNotice(`一条消息最多附带 ${maxAttachments} 个文件`);
     return;
-  }
-  for (const file of incoming) {
-    if (file.size > maxFileBytes) {
-      showNotice(`「${file.name}」超过 20 MB`);
-      return;
-    }
   }
   selectedFiles = [...selectedFiles, ...incoming];
   draftVersion += 1;

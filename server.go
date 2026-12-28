@@ -7,6 +7,7 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"net/netip"
 	"time"
 )
 
@@ -14,9 +15,12 @@ import (
 var webFS embed.FS
 
 type App struct {
-	store     *Store
-	hub       *Hub
-	publicURL string
+	store          *Store
+	hub            *Hub
+	publicURL      string
+	maxUploadBytes int64
+	trustedProxies []netip.Prefix
+	enableHSTS     bool
 }
 
 func NewApp(store *Store, publicURL string) *App {
@@ -32,7 +36,7 @@ func (a *App) PublicHandler() http.Handler {
 	mux.HandleFunc("POST /api/rooms/{token}/attachments", a.visitorUpload)
 	mux.HandleFunc("GET /api/rooms/{token}/attachments/{attachment}", a.visitorAttachment)
 	mux.HandleFunc("GET /api/rooms/{token}/ws", a.visitorSocket)
-	return secureHeaders(mux)
+	return secureHeaders(mux, a.enableHSTS)
 }
 
 // AdminHandler has no login of its own: serve it only on the admin socket.
@@ -49,7 +53,7 @@ func (a *App) AdminHandler() http.Handler {
 	mux.HandleFunc("POST /api/admin/rooms/{token}/attachments", a.adminUpload)
 	mux.HandleFunc("GET /api/admin/rooms/{token}/attachments/{attachment}", a.adminAttachment)
 	mux.HandleFunc("GET /api/admin/rooms/{token}/ws", a.adminSocket)
-	return secureHeaders(mux)
+	return secureHeaders(mux, false)
 }
 
 func staticMux() (*http.ServeMux, fs.FS) {
@@ -66,7 +70,6 @@ func newHTTPServer(handler http.Handler) *http.Server {
 	return &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       2 * time.Minute,
 		IdleTimeout:       2 * time.Minute,
 	}
 }
@@ -77,7 +80,7 @@ func page(assets fs.FS, name string) http.HandlerFunc {
 	}
 }
 
-func secureHeaders(next http.Handler) http.Handler {
+func secureHeaders(next http.Handler, enableHSTS bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		header := w.Header()
 		header.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'")
@@ -85,6 +88,9 @@ func secureHeaders(next http.Handler) http.Handler {
 		header.Set("X-Content-Type-Options", "nosniff")
 		header.Set("X-Robots-Tag", "noindex, nofollow")
 		header.Set("Cache-Control", "no-store")
+		if enableHSTS && r.TLS != nil {
+			header.Set("Strict-Transport-Security", "max-age=31536000")
+		}
 		next.ServeHTTP(w, r)
 	})
 }

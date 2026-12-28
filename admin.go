@@ -24,7 +24,17 @@ func socketPath(dbPath string) string {
 	return filepath.Join(filepath.Dir(dbPath), "admin.sock")
 }
 
+func resolveAdminSocket(explicit, dbPath string) string {
+	if strings.TrimSpace(explicit) != "" {
+		return strings.TrimSpace(explicit)
+	}
+	return socketPath(dbPath)
+}
+
 func listenAdminSocket(path string) (net.Listener, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("创建后台 socket 目录失败: %w", err)
+	}
 	conn, err := net.Dial("unix", path)
 	if err == nil {
 		conn.Close()
@@ -51,22 +61,47 @@ func listenAdminSocket(path string) (net.Listener, error) {
 
 func runAdmin(args []string) error {
 	flags := flag.NewFlagSet("admin", flag.ExitOnError)
-	port := flags.Int("port", 8081, "后台端口，只监听 127.0.0.1")
+	port := flags.Int("port", envInt("ADMIN_PORT", 8081), "后台端口，只监听 127.0.0.1")
 	dbPath := flags.String("db", envOr("DB_PATH", defaultDBPath), "和 serve 用同一个数据库文件")
+	adminSocket := flags.String("admin-socket", os.Getenv("ADMIN_SOCKET"), "可选，后台 Unix socket 路径（默认在数据库同级 admin.sock）")
+	enableHTTPS := flags.Bool("https", envBool("ADMIN_HTTPS"), "为本机管理后台启用 HTTPS（未指定证书或 CA 时自动生成自签名证书）")
+	tlsCert := flags.String("tls-cert", os.Getenv("ADMIN_TLS_CERT"), "可选，管理后台服务端 PEM 证书文件路径（需与 -tls-key 同时使用）")
+	tlsKey := flags.String("tls-key", os.Getenv("ADMIN_TLS_KEY"), "可选，管理后台服务端 PEM 私钥文件路径（需与 -tls-cert 同时使用）")
+	tlsCACert := flags.String("tls-ca-cert", os.Getenv("ADMIN_TLS_CA_CERT"), "可选，用自定义 CA 签发管理后台本机证书（需与 -tls-ca-key 同时使用）")
+	tlsCAKey := flags.String("tls-ca-key", os.Getenv("ADMIN_TLS_CA_KEY"), "可选，自定义 CA 私钥文件路径（需与 -tls-ca-cert 同时使用）")
 	flags.Parse(args)
 
-	socket := socketPath(*dbPath)
-	conn, err := net.Dial("unix", socket)
-	if err != nil {
-		return fmt.Errorf("连不上聊天服务: %w\n请先运行 onchat serve，并让两条命令的 -db 指向同一个文件", err)
+	tlsOpts := tlsOptions{
+		https:      *enableHTTPS,
+		certFile:   *tlsCert,
+		keyFile:    *tlsKey,
+		caCertFile: *tlsCACert,
+		caKeyFile:  *tlsCAKey,
 	}
-	conn.Close()
-	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(*port)))
+	listenAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(*port))
+	tlsConfig, err := buildTLSConfig(tlsOpts, listenAddr, "")
 	if err != nil {
 		return err
 	}
+
+	socket := resolveAdminSocket(*adminSocket, *dbPath)
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		return fmt.Errorf("连不上聊天服务: %w\n请先运行 onchat serve，并让两条命令使用相同的 -db 或 -admin-socket", err)
+	}
+	conn.Close()
+	listener, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		return err
+	}
+	server := newHTTPServer(adminProxy(socket))
+	server.TLSConfig = tlsConfig
+	if tlsConfig != nil {
+		log.Printf("管理后台: https://%s/admin （Ctrl-C 关闭）", listener.Addr())
+		return server.ServeTLS(listener, "", "")
+	}
 	log.Printf("管理后台: http://%s/admin （Ctrl-C 关闭）", listener.Addr())
-	return newHTTPServer(adminProxy(socket)).Serve(listener)
+	return server.Serve(listener)
 }
 
 // adminProxy forwards a browser's requests to the server's admin socket.
