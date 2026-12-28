@@ -153,3 +153,16 @@ CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o di
 ```bash
 go test -race ./...
 ```
+
+## CI 与自动发布
+
+- 推送到 `main` 或提交 Pull Request 时，GitHub Actions 会检查 `gofmt`、`go vet`、前端 JS 语法，并运行 `go test -race ./...`。
+- 发布新版本只需推送 `v` 开头的 tag：
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+- Release workflow 会先跑测试，再交叉编译 macOS（Intel/Apple Silicon）、Linux（amd64/arm64）和 Windows（amd64）二进制，生成 `onchat_checksums.txt`，并自动创建 GitHub Release。
+- 也可以在 GitHub Actions 的 `Release` workflow 中手动输入已有 tag 重跑；若 Release 已存在，同名附件会被更新。
