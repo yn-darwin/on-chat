@@ -3,12 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="onchat-base-path" content="__BASE_PATH__">
   <title>聊天室</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="__BASE_PATH__/static/style.css">
 </head>
 <body class="chat">
   <header class="bar">
-    <a id="back" href="/admin" hidden>‹ 后台</a>
+    <a id="back" href="__BASE_PATH__/admin" hidden>‹ 后台</a>
     <div class="title">
       <h1 id="name">聊天室</h1>
       <span id="status" class="muted" role="status"></span>
@@ -64,6 +65,6 @@
     </div>
   </dialog>
 
-  <script src="/static/chat.js"></script>
+  <script src="__BASE_PATH__/static/chat.js"></script>
 </body>
 </html>

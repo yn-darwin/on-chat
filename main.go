@@ -21,7 +21,7 @@ const (
 	defaultDBPath = "data/onchat.db"
 	usage         = `用法:
   onchat help
-  onchat serve [-listen 127.0.0.1:8080] [-db data/onchat.db] [-admin-socket 路径]
+  onchat serve [-listen 127.0.0.1:8080] [-base-path /on-chat] [-db data/onchat.db] [-admin-socket 路径]
                [-https] [-tls-cert cert.pem -tls-key key.pem | -tls-ca-cert ca.pem -tls-ca-key ca.key]
                [-tls-hosts 域名或IP,...] [-hsts] [-http-redirect :80]
                [-domain 域名 | -public-ip 公网IP | -public-url https://地址]
@@ -87,6 +87,7 @@ func isHelpCommand(command string) bool {
 func runServe(args []string) error {
 	flags := flag.NewFlagSet("serve", flag.ExitOnError)
 	addr := flags.String("listen", envOr("LISTEN_ADDR", "127.0.0.1:8080"), "访客服务监听地址")
+	basePathFlag := flags.String("base-path", envOr("BASE_PATH", ""), "可选，反向代理子路径前缀，例如 /on-chat")
 	dbPath := flags.String("db", envOr("DB_PATH", defaultDBPath), "SQLite 文件")
 	adminSocket := flags.String("admin-socket", os.Getenv("ADMIN_SOCKET"), "可选，后台 Unix socket 路径，默认在数据库同级 admin.sock")
 	attachmentsDir := flags.String("attachments-dir", os.Getenv("ATTACHMENTS_DIR"), "可选，附件文件目录，默认在数据库同级 attachments/")
@@ -106,6 +107,10 @@ func runServe(args []string) error {
 	trustedProxiesSpec := flags.String("trusted-proxies", os.Getenv("TRUSTED_PROXIES"), "可选，受信任反向代理 IP/CIDR 列表（逗号分隔，默认仅信任本机回环）")
 	flags.Parse(args)
 
+	basePath, err := normalizeBasePath(*basePathFlag)
+	if err != nil {
+		return err
+	}
 	if *maxUploadMB < 0 {
 		return fmt.Errorf("-max-upload-mb 不能为负数，收到 %d", *maxUploadMB)
 	}
@@ -135,6 +140,7 @@ func runServe(args []string) error {
 	if err != nil {
 		return err
 	}
+	base = withBasePath(base, basePath)
 	tlsConfig, err := buildTLSConfig(tlsOpts, *addr, base)
 	if err != nil {
 		return err
@@ -171,6 +177,7 @@ func runServe(args []string) error {
 	defer stop()
 
 	app := NewApp(store, base)
+	app.basePath = basePath
 	app.maxUploadBytes = *maxUploadMB << 20
 	app.trustedProxies = trustedProxies
 	app.enableHSTS = *enableHSTS

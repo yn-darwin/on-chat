@@ -3,6 +3,7 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 let publicURL = '';
 let roomFilter = 'active';
+const basePath = document.querySelector('meta[name="onchat-base-path"]')?.content.replace(/\/+$/, '') ?? '';
 
 async function request(method, url, body) {
   const response = await fetch(url, {
@@ -83,7 +84,7 @@ function roomItem(room) {
     setTimeout(() => { copy.textContent = '复制链接'; }, 1500);
   });
 
-  $('.enter', item).href = `/admin/room/${room.token}`;
+  $('.enter', item).href = `${basePath}/admin/room/${room.token}`;
 
   const form = $('.edit', item);
   form.elements.name.value = room.name;
@@ -98,7 +99,7 @@ function roomItem(room) {
     archive.disabled = true;
     $('#load-error').textContent = '';
     try {
-      await request('POST', `/api/admin/rooms/${room.token}/archive`, { archived: !room.archived });
+      await request('POST', `${basePath}/api/admin/rooms/${room.token}/archive`, { archived: !room.archived });
       roomFilter = room.archived ? 'active' : 'archived';
       $('#room-filter').value = roomFilter;
       await showDashboard();
@@ -108,7 +109,7 @@ function roomItem(room) {
     }
   });
   onSubmit(form, async (fields) => {
-    await request('PUT', `/api/admin/rooms/${room.token}`, roomSettings(fields));
+    await request('PUT', `${basePath}/api/admin/rooms/${room.token}`, roomSettings(fields));
     await showDashboard();
   });
   return item;
@@ -120,7 +121,7 @@ function visibleRooms(rooms) {
 }
 
 async function showDashboard() {
-  const { rooms, public_url } = await request('GET', '/api/admin/rooms');
+  const { rooms, public_url } = await request('GET', `${basePath}/api/admin/rooms`);
   publicURL = public_url;
   const visible = visibleRooms(rooms);
   $('#rooms').replaceChildren(...visible.map(roomItem));
@@ -140,7 +141,7 @@ $('#room-filter').addEventListener('change', (event) => {
 });
 
 onSubmit($('#create'), async (fields) => {
-  await request('POST', '/api/admin/rooms', roomSettings(fields));
+  await request('POST', `${basePath}/api/admin/rooms`, roomSettings(fields));
   $('#create').reset();
   await showDashboard();
 });

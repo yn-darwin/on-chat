@@ -35,6 +35,7 @@ Release 二进制内置版本号后，可直接自更新：
 | 参数 | 默认值 | 环境变量 | 说明 |
 | --- | --- | --- | --- |
 | `serve -listen` | `127.0.0.1:8080` | `LISTEN_ADDR` | 访客服务监听地址 |
+| `serve -base-path` | 空（根路径） | `BASE_PATH` | 可选，反向代理子路径前缀，例如 `/on-chat` |
 | `serve -https` | `false` | `HTTPS` | 是否启用 HTTPS（未指定证书或 CA 时自动生成内存自签名证书） |
 | `serve -tls-cert` | 无 | `TLS_CERT` | 可选，服务端 PEM 证书文件路径（需与 `-tls-key` 同时使用，支持热重载） |
 | `serve -tls-key` | 无 | `TLS_KEY` | 可选，服务端 PEM 私钥文件路径（需与 `-tls-cert` 同时使用） |
@@ -50,6 +51,32 @@ Release 二进制内置版本号后，可直接自更新：
 | `serve -max-upload-mb` | `0`（不限制） | `MAX_UPLOAD_MB` | 可选，单个附件大小上限（MB），`0` 表示不限制 |
 | `serve -orphan-ttl` | `24h` | `ORPHAN_TTL` | 可选，未发送孤立附件的清理时间（如 `1h`、`24h`） |
 | `serve -trusted-proxies` | 仅本机回环 | `TRUSTED_PROXIES` | 可选，受信任反向代理 IP/CIDR（逗号分隔），用于识别真实访客 IP |
+
+### Nginx 子路径转发
+
+让程序原生识别 `/on-chat` 前缀：
+
+```bash
+./onchat serve -listen 127.0.0.1:8090 -base-path /on-chat
+```
+
+Nginx 转发时保留完整 URI（`proxy_pass` 后不要加末尾 `/`），并放行 WebSocket：
+
+```nginx
+location /on-chat/ {
+    proxy_pass http://127.0.0.1:8090;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 3600s;
+}
+```
+
+访客链接形如 `https://你的域名/on-chat/room/<token>`。如果还要在同一域名暴露本机管理后台（`onchat admin -port 8091`），把 `/on-chat/admin` 和 `/on-chat/api/admin/` 转发到 `127.0.0.1:8091`；后台无登录，不要直接暴露到公网。
 | `admin -port` | `8081` | `ADMIN_PORT` | 后台端口，固定监听 `127.0.0.1` |
 | `admin -https` | `false` | `ADMIN_HTTPS` | 是否为本机管理后台启用 HTTPS |
 | `admin -tls-cert` | 无 | `ADMIN_TLS_CERT` | 可选，管理后台服务端 PEM 证书文件路径 |

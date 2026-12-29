@@ -14,10 +14,11 @@ const fileDraft = $('file-draft');
 const fileItems = $('file-items');
 const readersDialog = $('readers');
 const watermark = $('watermark');
+const basePath = document.querySelector('meta[name="onchat-base-path"]')?.content.replace(/\/+$/, '') ?? '';
 
-const adminMode = location.pathname.startsWith('/admin/');
+const adminMode = location.pathname.startsWith(`${basePath}/admin/`);
 const token = location.pathname.split('/').pop();
-const api = `${adminMode ? '/api/admin/rooms' : '/api/rooms'}/${token}`;
+const api = `${basePath}${adminMode ? '/api/admin/rooms' : '/api/rooms'}/${token}`;
 const maxAttachments = 10;
 const maxReadMarks = 50;
 const visitorId = adminMode ? '' : loadVisitorId();
