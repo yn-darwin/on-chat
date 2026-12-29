@@ -30,6 +30,10 @@ const (
   onchat admin [-port 8081] [-db data/onchat.db] [-admin-socket 路径]
                [-https] [-tls-cert cert.pem -tls-key key.pem | -tls-ca-cert ca.pem -tls-ca-key ca.key]
         启动管理后台（只监听本机，无需登录；需要 serve 正在运行）
+  onchat update [-version vX.Y.Z] [-check] [-force]
+        从 GitHub Release 更新当前程序
+  onchat version
+        显示当前版本
 
 查看完整启动参数：onchat serve -help 或 onchat admin -help
 `
@@ -55,6 +59,11 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		err = runServe(args[1:])
 	case "admin":
 		err = runAdmin(args[1:])
+	case "update":
+		return runUpdateCLI(args[1:], stdout, stderr)
+	case "version", "-version", "--version":
+		fmt.Fprintf(stdout, "onchat %s\n", version)
+		return 0
 	default:
 		fmt.Fprint(stderr, usage)
 		return 2

@@ -15,6 +15,19 @@ go build -o onchat .
 两条命令在同一个目录下运行。端口被占用时换一个：`serve -listen 127.0.0.1:8090`、`admin -port 8091`。
 `admin` 依赖正在运行的 `serve`（消息经它实时广播），Ctrl-C 关掉后后台端口随之消失。
 
+### 升级命令行
+
+Release 二进制内置版本号后，可直接自更新：
+
+```bash
+./onchat update -check   # 只检查最新版本
+./onchat update          # 下载当前平台二进制，校验 SHA256 后替换自身
+./onchat update -version v0.2.2 -force
+./onchat version
+```
+
+更新会从 GitHub Releases 下载 `onchat_checksums.txt` 和对应平台资产，校验通过后才替换当前可执行文件；正在运行的 `serve` / `admin` 需重启后才会使用新版本。开发构建的版本号显示为 `dev`。
+
 ### 运行时参数
 
 所有网络地址、域名、公网 IP、HTTPS 开关、证书路径、附件存储与限流选项均通过启动参数或环境变量在运行时传入，代码本身不绑定任何主机信息：
