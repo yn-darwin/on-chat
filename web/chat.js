@@ -14,6 +14,7 @@ const fileDraft = $('file-draft');
 const fileItems = $('file-items');
 const readersDialog = $('readers');
 const watermark = $('watermark');
+const notifyButton = $('notify');
 const basePath = document.querySelector('meta[name="onchat-base-path"]')?.content.replace(/\/+$/, '') ?? '';
 
 const adminMode = location.pathname.startsWith(`${basePath}/admin/`);
@@ -55,6 +56,9 @@ let readTimer = 0;
 let shownReceipt = 0;
 let watermarkTimer = 0;
 let watermarkIdentity = '';
+let notificationsEnabled = false;
+const notificationPreferenceKey = 'onchat_notifications_enabled';
+let enterNotificationRequested = false;
 
 function loadVisitorId() {
   const key = 'onchat_visitor_id';
@@ -118,6 +122,135 @@ function fileIcon(file) {
 
 function memberName(number) {
   return number === 0 ? '管理员' : `访客 ${number}`;
+}
+
+function notificationsSupported() {
+  return 'Notification' in window;
+}
+
+function loadNotificationPreference() {
+  try {
+    return localStorage.getItem(notificationPreferenceKey) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function saveNotificationPreference(enabled) {
+  try {
+    localStorage.setItem(notificationPreferenceKey, enabled ? '1' : '0');
+  } catch {}
+}
+
+function updateNotifyButton() {
+  if (!notificationsSupported()) {
+    notifyButton.hidden = true;
+    return;
+  }
+  notificationsEnabled = Notification.permission === 'granted' && loadNotificationPreference();
+  notifyButton.hidden = false;
+  notifyButton.classList.toggle('is-on', notificationsEnabled);
+  notifyButton.setAttribute('aria-pressed', String(notificationsEnabled));
+  const label = notificationsEnabled ? '关闭新消息桌面通知' : '开启新消息桌面通知';
+  notifyButton.title = label;
+  notifyButton.setAttribute('aria-label', label);
+}
+
+async function toggleNotifications() {
+  if (!notificationsSupported()) return;
+  if (notificationsEnabled) {
+    saveNotificationPreference(false);
+    updateNotifyButton();
+    return;
+  }
+
+  let permission = Notification.permission;
+  if (permission === 'default') {
+    try {
+      permission = await Notification.requestPermission();
+    } catch {
+      permission = Notification.permission;
+    }
+  }
+  if (permission === 'granted') {
+    saveNotificationPreference(true);
+    updateNotifyButton();
+    try {
+      const testNotification = new Notification('on-chat 通知已开启', {
+        body: '页面在后台或窗口失焦时，新消息会显示系统通知。',
+        tag: 'onchat-notification-enabled',
+      });
+      testNotification.onclick = () => {
+        window.focus();
+        testNotification.close();
+      };
+    } catch {}
+    return;
+  }
+  updateNotifyButton();
+  showNotice(permission === 'denied'
+    ? '浏览器通知权限被拒绝，请在站点设置中允许通知'
+    : '未获得浏览器通知权限');
+}
+
+async function requestNotificationPermissionOnEnter() {
+  if (!notificationsSupported() || Notification.permission !== 'default') {
+    updateNotifyButton();
+    return;
+  }
+  try {
+    const permission = await Notification.requestPermission();
+    if (permission === 'granted') {
+      saveNotificationPreference(true);
+    } else if (permission === 'denied') {
+      saveNotificationPreference(false);
+    }
+    updateNotifyButton();
+  } catch {
+    const requestOnFirstGesture = async () => {
+      try {
+        const permission = await Notification.requestPermission();
+        if (permission === 'granted') saveNotificationPreference(true);
+        if (permission === 'denied') saveNotificationPreference(false);
+        updateNotifyButton();
+      } catch {}
+      window.removeEventListener('pointerdown', requestOnFirstGesture);
+      window.removeEventListener('keydown', requestOnFirstGesture);
+    };
+    window.addEventListener('pointerdown', requestOnFirstGesture, { once: true });
+    window.addEventListener('keydown', requestOnFirstGesture, { once: true });
+  }
+}
+
+function messageNotificationPreview(message) {
+  const body = message.body?.trim();
+  if (body) return body;
+  const names = (message.attachments || []).map((attachment) => attachment.name).filter(Boolean);
+  if (names.length === 1) return `[附件] ${names[0]}`;
+  if (names.length > 1) return `[${names.length} 个附件] ${names.join('、')}`;
+  return '收到一条新消息';
+}
+
+function showMessageNotification(message) {
+  if (!notificationsEnabled || Notification.permission !== 'granted') return;
+  if (!message || message.visitor_no === self) return;
+  if (document.visibilityState === 'visible' && document.hasFocus()) return;
+
+  const sender = memberName(message.visitor_no);
+  const title = room?.name ? `${sender} · ${room.name}` : sender;
+  let notification;
+  try {
+    notification = new Notification(title, {
+      body: messageNotificationPreview(message),
+      tag: `onchat-room-${room?.token ?? token}`,
+    });
+  } catch {
+    return;
+  }
+  notification.onclick = () => {
+    window.focus();
+    notification.close();
+  };
 }
 
 // Whoever was in the room when a message was sent is expected to read it.
@@ -532,9 +665,14 @@ function handle(event) {
       applyReads(event.reads);
       reportReads();
       $('status').textContent = '已连接';
+      if (!enterNotificationRequested) {
+        enterNotificationRequested = true;
+        void requestNotificationPermissionOnEnter();
+      }
       break;
     case 'message':
       appendMessages([event.message]);
+      showMessageNotification(event.message);
       break;
     case 'reads':
       applyReads(event.reads);
@@ -852,14 +990,18 @@ older.addEventListener('click', async () => {
 });
 
 document.addEventListener('visibilitychange', () => {
+  updateNotifyButton();
   if (document.visibilityState !== 'visible') return;
   checkAlive();
   open();
   checkReads();
 });
+window.addEventListener('focus', updateNotifyButton);
 window.addEventListener('online', reconnect);
 setInterval(checkAlive, 5000);
 if (adminMode) setInterval(render, 10000);
 
 $('back').hidden = !adminMode;
+notifyButton.addEventListener('click', toggleNotifications);
+updateNotifyButton();
 open();
